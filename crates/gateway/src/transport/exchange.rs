@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
 use tokio::time::{Instant, timeout_at};
 
+mod live;
 mod media;
+pub(super) use live::LiveCuts;
 
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -177,14 +179,55 @@ const SELECTIONS: [&str; 4] = [
     "mode.select",
 ];
 
-// DSH's native model selector has always changed the session and host
-// default together. Require its exact advertised scope on that transport.
+// DSH selects both the model and its effort via the same native setter.
+// Only that host can advertise a combined session and default scope.
 fn selection_scope(conn: &LocalConnection, op: &str, scope: &Value) -> bool {
     scope == "session"
-        || (op == "model.select"
+        || (matches!(op, "model.select" | "reasoning.select")
             && scope == "session_and_host_default"
             && matches!(conn, LocalConnection::Framed(host)
                 if host.desktop_agent.as_deref() == Some("dsh")))
+}
+
+// A view may have been populated before a workspace grant changed. Apply the
+// same projection to fresh imports, cached pages and live responses.
+fn restrict_tool_details(value: &mut Value) {
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    if fields.contains_key("tool")
+        || matches!(
+            fields.get("kind").and_then(Value::as_str),
+            Some("tool_execution" | "tool_call" | "tool_result")
+        )
+    {
+        fields.remove("text");
+        fields.remove("detail_ref");
+        fields.insert("availability".into(), json!("restricted"));
+    }
+    if let Some(tool) = fields.get_mut("tool").and_then(Value::as_object_mut) {
+        tool.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "call_id"
+                    | "parent_call_id"
+                    | "root_call_id"
+                    | "name"
+                    | "phase"
+                    | "status"
+                    | "duration_ms"
+            )
+        });
+        tool.insert("arguments_state".into(), json!("restricted"));
+    }
+    if let Some(payload) = fields.get_mut("payload") {
+        restrict_tool_details(payload);
+    }
+    for key in ["records", "events", "frames", "blocks"] {
+        if let Some(items) = fields.get_mut(key).and_then(Value::as_array_mut) {
+            items.iter_mut().for_each(restrict_tool_details);
+        }
+    }
 }
 
 // The same grant governs advertised keys, explicit reads and unsolicited fields.
@@ -303,13 +346,21 @@ impl Runtime {
         })
         .await
     }
-    pub(super) async fn exchange(&self, state: &State, link: &Link, x: &Exchange) -> Value {
+    pub(super) async fn exchange(&self, state: &State, link: &Link, mut x: Exchange) -> Value {
         let route = Route {
             rt: self,
             state,
             link,
         };
-        match route.run(x).await {
+        // One canonical intent for admission, connector RPC, recovery and storage.
+        // Change the peer envelope only after verifying the original correlation.
+        let started = Instant::now();
+        if let Err(code) = route.check().await.and_then(|()| x.validate()) {
+            return x.reply(Err(code));
+        }
+        let revision = x.revision;
+        x.revision = 3;
+        let mut reply = match route.run(&x, started).await {
             Ok(v) if x.matches(&v) => v,
             Ok(_) => x.reply(Err(if x.is_mutation() {
                 "outcome_unknown"
@@ -317,11 +368,22 @@ impl Runtime {
                 "adaptation_incomplete"
             })),
             Err(e) => x.reply(Err(e)),
+        };
+        if revision == 4 {
+            x.revision = 4;
+            if let Some(result) = reply.get_mut("result") {
+                return x.reply(Ok(result.take()));
+            }
+            reply["revision"] = json!(4);
         }
+        reply
     }
 }
 
 impl Route<'_> {
+    fn r4(&self) -> bool {
+        self.link.session_revision() == 4
+    }
     async fn check(&self) -> R<()> {
         if !self
             .state
@@ -645,10 +707,7 @@ impl Route<'_> {
             None=>json!({"found":true,"receipt":{"receipt_id":id,"state":"outcome_unknown","effect":"unknown"}}),
         })))
     }
-    async fn run(&self, x: &Exchange) -> R<Value> {
-        let started = Instant::now();
-        self.check().await?;
-        x.validate()?;
+    async fn run(&self, x: &Exchange, started: Instant) -> R<Value> {
         let peer = self.link.requester.clone();
         let remote = self.link.conn.remote_id();
         let op = x.op.as_str();
@@ -870,6 +929,13 @@ impl Route<'_> {
             }
             local["route"] = json!({"session":b.adapter,"mode":b.mode,"workspace_id":w,"digest":digest,"view_id":b.view});
         }
+        let show_tools = bound.as_ref().is_some_and(|b| b.mode == "continue")
+            && conn.permits(remote, w, true, false);
+        if self.r4() && op == "live.pull" {
+            self.link
+                .live
+                .check(x, bound.as_ref().ok_or("stale_binding")?, &conn, show_tools)?;
+        }
         let mut reply = match op {
             "catalog.list" | "catalog.search" if executor => {
                 let Output::Catalog(c) = self
@@ -974,8 +1040,8 @@ impl Route<'_> {
                 x.reply(Ok(value))
             }
             "sync.pull" | "sync.ack" | "history.page" | "sync.snapshot" => {
-                let b = bound.unwrap();
-                self.history(&conn, x, b, local).await?
+                let b = bound.clone().ok_or("stale_binding")?;
+                self.history(&conn, x, b, local, show_tools).await?
             }
             _ => {
                 let mut data = conn.exchange(remote, local).await.map_err(|e| {
@@ -1095,12 +1161,51 @@ impl Route<'_> {
         drop(slot);
         self.check().await?;
         self.current(h, &conn)?;
-        if !x.matches(&reply) {
+        if !show_tools
+            && matches!(
+                op,
+                "history.page" | "sync.pull" | "sync.snapshot" | "live.baseline" | "live.pull"
+            )
+            && let Some(result) = reply.get_mut("result")
+        {
+            restrict_tool_details(result);
+        }
+        let projected = self.r4()
+            && matches!(
+                op,
+                "history.page" | "sync.pull" | "live.baseline" | "live.pull"
+            );
+        let valid = if projected {
+            x.matches_for_projection(&reply)
+        } else {
+            x.matches(&reply)
+        };
+        if !valid {
             return Err(if x.is_mutation() {
                 "outcome_unknown"
             } else {
                 "adaptation_incomplete"
             });
+        }
+        if projected && let Some(result) = reply.get("result") {
+            let initial = bound.as_ref().ok_or("stale_binding")?;
+            let current = self.binding(t).await?;
+            self.current(h, &conn)?;
+            if !self.connection(h)?.permits(remote, w, show_tools, false) {
+                return Err("grant_denied");
+            }
+            if matches!(op, "live.baseline" | "live.pull") {
+                if current.view != initial.view {
+                    return Err("stale_cursor");
+                }
+                self.link
+                    .live
+                    .accept(x, &current, &conn, show_tools, result)?;
+            } else if result["view_id"] != current.view
+                || result["resync_required"] != true && initial.view != current.view
+            {
+                return Err("stale_cursor");
+            }
         }
         if x.is_mutation() {
             if let Some(r) = reply["result"].get("receipt")
@@ -1180,7 +1285,14 @@ impl Route<'_> {
         self.current(&host, conn)?;
         Ok(reply)
     }
-    async fn history(&self, conn: &Lease, x: &Exchange, b: Binding, mut local: Value) -> R<Value> {
+    async fn history(
+        &self,
+        conn: &Lease,
+        x: &Exchange,
+        b: Binding,
+        mut local: Value,
+        show_tools: bool,
+    ) -> R<Value> {
         if !self
             .rt
             .pulls
@@ -1192,18 +1304,43 @@ impl Route<'_> {
         }
         let _guard = Pull(self.rt, b.view.clone());
         if x.op != "sync.ack"
-            && x.body.get("page").is_none()
-            && x.body.get("through").is_none()
+            && x.body["page"]
+                .as_str()
+                .is_none_or(|p| p.split('.').next() == Some(b.view.as_str()))
             && x.body.get("view_id").is_none_or(|v| v == &b.view)
         {
-            // Import the entire fixed native cut before serving its latest page.
-            for batch in 0..128 {
-                let item = b.clone();
-                let prior = self.rt.db(move |j| j.checkpoint(&item)).await?;
+            // Keep the checkpoint durable across short foreground reads. Never
+            // present a partially imported prefix as the newest history page.
+            let item = b.clone();
+            let (mut prior, mut tail) = self
+                .rt
+                .db(move |j| Ok((j.checkpoint(&item)?, j.tail(&item)?)))
+                .await?;
+            let fixed = x.body.get("page").is_some() || x.body.get("through").is_some();
+            if fixed && prior["window_revision"] != 4 {
+                let (body, op) = (x.body.clone(), x.op.clone());
+                return self
+                    .rt
+                    .db(move |j| j.page(&b, &op, &body))
+                    .await
+                    .map(|p| x.reply(Ok(p)));
+            }
+            let start = tail;
+            let started = Instant::now();
+            let mut stalled = 0;
+            loop {
+                // Negotiate only on an empty view. An existing journal may be
+                // the only surviving copy of records and keeps its old cursor.
+                let window = (prior.is_null() && tail == 0) || prior["window_revision"] == 4;
+                if window {
+                    local["route"]["native_window"] = json!(4);
+                } else if let Some(route) = local["route"].as_object_mut() {
+                    route.remove("native_window");
+                }
                 local["route"]["checkpoint"] = prior.clone();
                 local["route"]["import"] = json!(true);
                 self.current(&b.host, conn)?;
-                let v = conn
+                let mut v = conn
                     .exchange(self.link.conn.remote_id(), local.clone())
                     .await
                     .map_err(code)?;
@@ -1212,37 +1349,105 @@ impl Route<'_> {
                     return Err("adaptation_incomplete");
                 }
                 if v.get("error").is_some() && x.matches(&v) {
+                    // Only the journal can attest to committed import progress.
+                    if v["error"]["native_code"]
+                        .as_str()
+                        .is_some_and(|c| c.starts_with("history_import:"))
+                    {
+                        return Err("adaptation_incomplete");
+                    }
                     return Ok(v);
                 }
-                let r = &v["result"];
+                if self.r4()
+                    && (v.get("error").is_some() || v.as_object().is_none_or(|o| o.len() != 4))
+                {
+                    return Err("adaptation_incomplete");
+                }
+                let r = v
+                    .get_mut("result")
+                    .filter(|r| r.is_object())
+                    .ok_or("adaptation_incomplete")?;
+                // A private reset has only reason and head in addition to its
+                // flag. Validate before changing the durable view or checkpoint.
+                if self.r4() && r.as_object().is_none_or(|o| o.len() != 3) {
+                    return Err("adaptation_incomplete");
+                }
                 if r["resync_required"] == true {
+                    if self.r4()
+                        && (!r["head"]
+                            .as_str()
+                            .is_some_and(rovewire_protocol::exchange::id)
+                            || !matches!(
+                                r["reason"].as_str(),
+                                Some("external_append" | "history_reverted" | "cursor_expired")
+                            ))
+                    {
+                        return Err("adaptation_incomplete");
+                    }
                     let (peer, reason) = (self.link.requester.clone(), s(r, "reason"));
                     let next = self.rt.db(move |j| j.reset(&peer, &b, &reason)).await?;
                     return Ok(x.reply(Ok(json!({"resync_required":true,"reason":r["reason"],"view_id":next.view,"head":r["head"],"restart":"history.page"}))));
                 }
-                if r["has_more"] == true && r["checkpoint"] == prior {
-                    return Err("stale_cursor");
-                }
-                let next = r["checkpoint"].clone();
-                let records = r["records"]
-                    .as_array()
-                    .filter(|a| a.len() <= 256)
-                    .ok_or("adaptation_incomplete")?
-                    .clone();
-                if next.is_null() {
+                let more = r["has_more"].as_bool().ok_or("adaptation_incomplete")?;
+                let next = r["checkpoint"].take();
+                let Value::Array(mut records) = r["records"].take() else {
+                    return Err("adaptation_incomplete");
+                };
+                if records.len() > 256 || next.is_null() {
                     return Err("adaptation_incomplete");
                 }
-                let item = b.clone();
-                self.rt
-                    .db(move |j| j.ingest(&item, &prior, &next, &records))
-                    .await?;
-
-                if r["has_more"] != true {
+                if self.r4()
+                    && records.iter().any(|row| {
+                        row.get("session_id").is_some_and(|id| id != &b.session)
+                            || row.get("binding_id").is_some_and(|id| id != &b.binding)
+                            || row.get("view_id").is_some_and(|id| id != &b.view)
+                    })
+                {
+                    return Err("adaptation_incomplete");
+                }
+                if !show_tools {
+                    records.iter_mut().for_each(restrict_tool_details);
+                }
+                if window && next["window_revision"] == 4 {
+                    let (body, op) = (x.body.clone(), x.op.clone());
+                    return self
+                        .rt
+                        .db(move |j| j.native_page(&b, &op, &body, &prior, &next, &records))
+                        .await
+                        .map(|page| x.reply(Ok(page)));
+                }
+                if prior["window_revision"] == 4 || (more && next == prior) {
+                    return Err("stale_cursor");
+                }
+                if !more && records.is_empty() && next == prior {
                     break;
                 }
-                if batch == 127 {
+                let item = b.clone();
+                let (cursor, pos) = self
+                    .rt
+                    .db(move |j| {
+                        let pos = j.ingest(&item, &prior, &next, &records)?;
+                        Ok((next, pos))
+                    })
+                    .await?;
+                if !more {
+                    break;
+                }
+                stalled = if pos > tail { 0 } else { stalled + 1 };
+                if stalled >= 128 {
                     return Err("backpressure");
                 }
+                if matches!(x.op.as_str(), "history.page" | "sync.pull")
+                    && pos > tail
+                    && (pos - start >= 8192 || started.elapsed() >= Duration::from_secs(3))
+                {
+                    let mut pending = x.reply(Err("backpressure"));
+                    pending["error"]["stage"] = json!("observation");
+                    pending["error"]["native_code"] = json!(format!("history_import:{pos}"));
+                    return Ok(pending);
+                }
+                prior = cursor;
+                tail = pos;
             }
         }
         let (body, op) = (x.body.clone(), x.op.clone());

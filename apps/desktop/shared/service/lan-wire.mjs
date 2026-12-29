@@ -4,7 +4,7 @@ import { isId, isPort, lanError } from './lan-trust.mjs';
 
 // Private desktop-service pipe. No local web request or adapter protocol is
 // forwarded as a byte stream, including to an authenticated remote endpoint.
-export async function openLanWire({gateway, root, profile, host, port, opened, message, closed, lost}) {
+export async function openLanWire({gateway, root, profile, host, port, opened, message, closed, lost, track}) {
   const child = spawn(gateway, ['lan'], {cwd:root, stdio:['pipe','pipe','ignore'], windowsHide:true});
   const startup = Promise.withResolvers(), pending = new Map(), links = new Set();
   let tag = 0, ready = false, ended = false;
@@ -21,6 +21,9 @@ export async function openLanWire({gateway, root, profile, host, port, opened, m
     child.once('close', () => clearTimeout(kill));
     if (ready) lost(); else startup.reject(error);
   }
+  // The Windows process retains its working directory until it actually
+  // closes, including after a failed handshake or a retired connection.
+  track?.(shutdown, new Promise(resolve => child.once('close', resolve)));
   for (const stream of [child, child.stdin, child.stdout]) stream.on('error', shutdown);
   child.once('exit', shutdown);
   function write(input) {

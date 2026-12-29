@@ -115,10 +115,28 @@ test('do not retry or return cached data on revocation or transient gateway fail
   }
 });
 
+test('an incomplete page never replaces the existing history window',async () => {
+  const entry = session();
+  entry.features.clear();
+  for (const bad of [null,{},'history.page',{records:null},{records:{}},{resync_required:'true'}]) {
+    await assert.rejects(readHistoryWindow(entry,async () => bad),{code:'invalid_response'});
+    assert.equal(entry.historyWindow,page);
+  }
+  const reset = {resync_required:true};
+  assert.equal(await readHistoryWindow(entry,async () => reset),reset);
+});
+
 test('history-only bindings and empty sessions require no subscription support', async () => {
   const entry = session();
   entry.features.clear();
   for (const current of [entry, session({ records: [], cut: '0' })]) {
-    assert.equal(await readHistoryWindow(current, async op => op), 'history.page');
+    const expected = current.historyWindow;
+    const calls = [];
+    const result = await readHistoryWindow(current, async (op,target,body) => {
+      calls.push([op,target,body]);
+      return expected;
+    });
+    assert.deepEqual(calls,[['history.page',current.target,{limit:50}]]);
+    assert.equal(result,expected);
   }
 });

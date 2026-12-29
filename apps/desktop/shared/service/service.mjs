@@ -3,21 +3,24 @@ import { LanDesktop } from './lan-desktop.mjs';
 import { remoteId } from './lan-index.mjs';
 import { lanError } from './lan-trust.mjs';
 import { sessionAction, sessionRead } from './session-api.mjs';
+import { historyProgress } from './history-window.mjs';
 import { sessionActivity } from './session-activity.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { createGatewayScheduler } from './gateway-scheduler.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { waitFor } from './wait-for.mjs';
 import { realpathSync, existsSync, readFileSync, appendFileSync } from 'node:fs';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { workbenchAsset, loadAssets } from './web-assets.mjs';
+import { attachWindow, privateOrigin } from './window-data.mjs';
 import { root, gateway, gatewayDir, model, ip, development } from './paths.mjs';
 import {settings, updateSettings, saveSettings, prepareMounts, mounts, scopes} from './workspaces.mjs';
 import { openOwner } from './desktop-ipc.mjs';
-import { layout } from './layout.mjs';
-import { requestValidator } from './request-validation.mjs';
+import { layout, runtimeNode } from './layout.mjs';
+import { toNamespacedPath } from 'node:path';
+import { requestValidator, sessionRevision, sessionReply } from './request-validation.mjs';
 import { ManagedConnections, labels, configFor, credentials, bridge, hostSpec, stopHost, prepare, config, configure, controlGrants } from './hosts.mjs';
 import { SessionHub } from './session-hub.mjs';
 import { createWorkspaceAccess } from './workspace-access.mjs';
@@ -25,7 +28,8 @@ import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
 const claudeEnvironment = takeClaudeEnvironment();
-let manager, owner, promotion, desktop, verifyHost, originUrl, starting, lan;
+const shutdown = new AbortController();
+let manager, owner, desktop, verifyHost, originUrl, starting, lan, windowData, siteAsset;
 const names = Object.keys(labels);
 const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: {state:'starting', protocol_revision:3}, model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
@@ -36,9 +40,8 @@ for (const h of names) {
 const children = new Map();
 const refs = Object.fromEntries(names.map(h => [h,labels[h].ref]));
 let validRequest;
-let transport, targets, closing, verifying, restoringHosts;
+let transport, targets, closing, verifying, restoringHosts, retryGateway;
 const code = (err) => (typeof err?.code === 'string' && /^[a-z0-9_-]{1,60}$/i.test(err?.code) ? err.code : 'failed');
-const message = (err) => (err instanceof Error && err.message ? err.message : 'Host exchange failed');
 function log(...args) {
   const line = [new Date().toISOString(), ...args].join(' ');
   if (development) console.log(line);
@@ -51,8 +54,10 @@ function log(...args) {
 function gatewayError(error) {
   if (closing) return;
   state.ready = false;
+  hub.completions?.reset();
   state.startupFailed = true;
-  state.gateway = {state:'error', protocol_revision:3, error:code(error)};
+  state.gateway = {state:'error', protocol_revision:state.gateway.protocol_revision, error:code(error),
+    ...(retryGateway && {retryable:true})};
   log('gateway', state.gateway.error);
   lan?.publish();
   hub.broadcast('status');
@@ -64,8 +69,13 @@ const loading = new Set(['session.create','session.bind','session.resume','sessi
   'session.rename','model.select','reasoning.select','permission.select','mode.select',
   'message.submit','queue.update','command.invoke','context.compact',
   'sync.snapshot','sync.pull','state.read','history.page']);
-const hostExchange = request => transport.hostExchange(request,
-  loading.has(request.op) ? {timeoutMs:115000} : undefined);
+async function hostExchange(request, clientRevision) {
+  const link = transport, revision = state.gateway.protocol_revision;
+  const reply = await link.hostExchange(request,
+    loading.has(request.op) ? {timeoutMs:115000} : undefined);
+  if (link !== transport) throw Object.assign(Error('Gateway changed'), {code:'outcome_unknown',effect:'unknown'});
+  return sessionReply(request, reply, revision, clientRevision);
+}
 
 const scheduler = createGatewayScheduler(dispatch);
 const {call} = scheduler;
@@ -81,7 +91,7 @@ async function dispatch(op, target, body, request_id, if_match) {
     const req = { op, request_id, target, body, ...(if_match ? { if_match } : {}) };
     return (await hostExchange(req)).result;
   } catch (err) {
-    log(op, code(err));
+    if (!historyProgress(err)) log(op, code(err));
     throw err;
   }
 }
@@ -110,7 +120,7 @@ function startLan(options) {
       exchange:(input,verify)=>{
         if (!validRequest?.(input)) throw lanError('invalid_request');
         const {method,revision,...request} = input;
-        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request); },input.body);
+        return scheduler.run(input.op,()=>{ verify(); return hostExchange(request, revision); },input.body,{target:input.target});
       },
     });
     lan.pairing.start();
@@ -139,7 +149,7 @@ async function launch(host, identity) {
   catch (e) { row.status = code(e); return false; }
   const {args,env} = spec;
   if (closing) return false;
-  const child = spawn(process.execPath, args, {
+  const child = spawn(toNamespacedPath(runtimeNode()), args, {
     cwd: spec.cwd ?? root + '/workspace',
     env: { PATH: '/usr/bin:/bin', ...env },
     stdio: spec.stdio ?? (ipc ? ['ignore','ignore','ignore','ipc'] : ['ignore','ignore','pipe']),
@@ -206,12 +216,41 @@ async function start(prepared) {
   const api = await bridge();
   if (closing) return;
   const { GatewayTransport } = api;
-  validRequest = requestValidator(api, development);
-  async function connect(attached) {
+  const validLegacy = requestValidator(api, development);
+  let pid, lostOwner=false;
+  const recoveries=[];
+  function disconnected() {
+    if (!state.ready || closing) return;
+    if (manager) beginRecovery();
+    else gatewayError({code:'disconnected'});
+  }
+  function beginRecovery() {
+    // A bridge that reaches ready and immediately exits must not create an
+    // unbounded spawn loop. An explicit user action starts a fresh budget.
+    const now=performance.now();
+    if (retryGateway) recoveries.length=0;
+    while (recoveries.length && now-recoveries[0]>=60000) recoveries.shift();
+    if (recoveries.length>=4) return failed({code:'gateway_unavailable'});
+    recoveries.push(now);
+    retryGateway=undefined;
+    state.ready=false;
+    state.startupFailed=false;
+    state.gateway={state:'starting',protocol_revision:state.gateway.protocol_revision};
+    hub.completions?.reset();
+    lan?.publish();
+    hub.broadcast('status');
+    starting=restore().catch(failed);
+  }
+  function failed(error) {
+    if (closing) return;
+    retryGateway=beginRecovery;
+    gatewayError(error);
+  }
+  async function connect(ownerPid) {
     const link = new GatewayTransport({
       gatewayCommand: gateway,
       cwd: gatewayDir,
-      gatewayArgs: ['bridge', '--config', config, ...(attached?['--attach-only']:[])],
+      gatewayArgs: ['bridge', '--config', config, ...(ownerPid?['--attach-only','--owner-pid',String(ownerPid)]:[])],
       identity,
       env: {
         // Both owned and attached bridges support tagged replies. A slow
@@ -223,40 +262,40 @@ async function start(prepared) {
       requestTimeoutMs: 45000,
       shutdownTimeoutMs: 15000,
       onDiagnostic(line) {
-        if (line.startsWith('link lost:') && state.ready && transport===link && link.state!=='closed') gatewayError({code:'disconnected'});
+        // The diagnostic precedes the transport's endpoint identity check.
+        if (line.startsWith('link lost:')) queueMicrotask(()=>{
+          if (transport===link && link.state==='disconnected') disconnected();
+        });
       },
     });
     transport=link;
-    const hello = await link.connect();
-    if (!hello.capabilities.includes('host_session_v1_r3')) throw Object.assign(Error(),{code:'incompatible_gateway'});
+    const hello = await link.connect({signal:shutdown.signal});
+    state.gateway.protocol_revision = sessionRevision(hello, api);
+    validRequest = input => input?.revision === 4
+      ? state.gateway.protocol_revision === 4 && api.validR4Request(input)
+      : validLegacy(input);
     await hub.describe();
   }
-  await connect(false);
-  // Empty installations retain the original bridge lifecycle. Promote once,
-  // before the first registration, while no managed sessions exist.
-  async function promote() {
-    await transport.close();
+  async function own() {
     const env={...process.env,HOME:layout.nativeHome,USERPROFILE:layout.nativeHome};
-    owner=await openOwner(gateway,config,gatewayDir,env,()=>{
-      gatewayError({code:'gateway_unavailable'});
-    });
-    await connect(true);
-  }
-  if (desktop?.invoke) {
-    manager=new ManagedConnections({dir:root,desktop,identity,hub,
-      command:async input=>{
-        promotion??=promote().catch(e=>{gatewayError(e); throw e;});
-        await promotion;
-        return owner.command(input);
-      },
-      changed:publishConnections,
-    });
-    hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
-    if (Object.values(manager.connections).some(c=>c.enabled)) {
-      promotion=promote();
-      await promotion;
+    lostOwner=false;
+    try {
+      owner=await openOwner(gateway,config,gatewayDir,env,()=>{
+        lostOwner=true;
+        disconnected();
+      },{startupSignal:shutdown.signal,attach:child=>{ pid=child; return connect(child); }});
+    } catch (error) {
+      lostOwner=true;
+      await transport?.close().catch(()=>{});
+      throw error;
     }
-    void manager.updates.refresh();
+  }
+  function recoverHosts() {
+    if (!manager) {
+      manager=candidate;
+      hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
+      void manager.updates.refresh();
+    }
     restoringHosts = true;
     void manager.recover().catch(gatewayError).finally(()=>{
       restoringHosts = false;
@@ -264,16 +303,69 @@ async function start(prepared) {
     });
     publishConnections();
   }
+  function ready() {
+    if (closing || lostOwner || transport.state!=='ready') throw Object.assign(Error(),{code:'disconnected'});
+    state.gateway = {state:'ready', protocol_revision:state.gateway.protocol_revision};
+    state.startupFailed = false;
+    state.ready = true;
+    lan?.publish();
+    hub.broadcast('status');
+    log('gateway ready', 'agents', hosts.length);
+  }
+  async function restore() {
+    // A bridge loss does not end a task. Reattach to the original owner
+    // unless its private control pipe also closed. Never replay requests.
+    let last;
+    for (const backoff of [0,250,1000,3000]) {
+      if (closing) return;
+      if (backoff) await delay(backoff,undefined,{signal:shutdown.signal});
+      const previous=transport;
+      transport=undefined;
+      await previous?.close().catch(()=>{});
+      try {
+        const drained=await waitFor(()=>closing || !scheduler.busy,5000);
+        if (closing) return;
+        if (!drained) throw Object.assign(Error(),{code:'session_busy'});
+        if (lostOwner) {
+          await owner?.close();
+          const idle=await waitFor(()=>closing || !manager?.ownerBusy,5000);
+          if (closing) return;
+          if (!idle) throw Object.assign(Error(),{code:'session_busy'});
+          manager?.resetAfterOwnerExit();
+          await own();
+          if (closing) return;
+          recoverHosts();
+        } else await connect(pid);
+        ready();
+        return;
+      } catch (error) {
+        last=error;
+        log('gateway recovery',code(error));
+      }
+    }
+    throw last;
+  }
+  let candidate;
+  if (!desktop?.invoke) {
+    await connect();
+  } else {
+    candidate=new ManagedConnections({dir:root,desktop,identity,hub,
+      command:(input,signal)=>owner.command(input,signal),
+      changed:publishConnections,
+    });
+    candidate.primeOnboarding();
+    // The desktop owns the control channel from the first handshake. A
+    // bridge-owned Gateway cannot be promoted without dropping the link.
+    try { await own(); }
+    catch (error) { failed(error); return; }
+    if (closing) return;
+    recoverHosts();
+  }
   const pending=hosts.values();
   await Promise.all(Array.from({length:Math.min(3,hosts.length)},async()=>{
     for (const h of pending) await check(h);
   }));
-  if (closing || transport.state !== 'ready') throw Object.assign(Error(),{code:'disconnected'});
-  state.gateway = {state:'ready', protocol_revision:3};
-  state.ready = true;
-  lan?.publish();
-  hub.broadcast('status');
-  log('gateway ready', 'agents', hosts.length);
+  ready();
 }
 
 function publishConnections(refresh=false) {
@@ -282,6 +374,7 @@ function publishConnections(refresh=false) {
     for (const [host,ref] of Object.entries(refs)) {
       if (manager.live.get(host)?.host_ref===ref) continue;
       for (const [key,s] of hub.sessions) if (s.hostRef===ref) {
+        hub.completions?.forget(s);
         s.controller?.abort();
         hub.sessions.delete(key);
       }
@@ -299,6 +392,7 @@ function publishConnections(refresh=false) {
       mounts[host]=manager.grants().map(g=>({id:g.workspace_id,group:g.workspace_id,root:g.path}));
       targets[host]=mounts[host][0]?.id;
       for(const [key,s] of hub.sessions)if(s.host===host&&!mounts[host].some(m=>m.id===s.workspaceId)){
+        hub.completions?.forget(s);
         s.controller?.abort();
         hub.sessions.delete(key);
       }
@@ -345,12 +439,16 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
-  lan?.stop();
+  shutdown.abort();
+  const lanClosed = lan?.stop();
   scheduler.close();
   state.ready = false;
   hub.close();
-  web.close();
-  web.closeIdleConnections();
+  windowData?.close();
+  if (web.listening) {
+    web.close();
+    web.closeIdleConnections();
+  }
   if (server.listening) server.close();
   await starting;
   await transport?.close().catch(() => {});
@@ -360,7 +458,8 @@ async function stop() {
     for (const child of children.values()) child.kill('SIGKILL');
     await Promise.all([...children.values()].map((child) => once(child, 'close')));
   }
-  web.closeAllConnections();
+  if (siteAsset) web.closeAllConnections();
+  await lanClosed;
   log('stopped');
   if (desktop && !desktop.socket.destroyed) {
     try { await desktop.shutdown(); }
@@ -371,8 +470,10 @@ async function stop() {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
+  const text = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(text) });
+  res.end(text);
 }
 
 async function readJsonBody(req, limit = 131072) {
@@ -400,12 +501,17 @@ const web = http.createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'");
-  const origin = req.headers.origin;
+  if (closing) return res.writeHead(503).end();
   const allowedOrigin = originUrl.origin;
-  if (req.headers.host !== originUrl.host || (origin !== undefined && origin !== allowedOrigin))
-    return res.writeHead(403).end();
-  if (req.method === 'POST' && (origin !== allowedOrigin || req.headers['x-rovewire-session'] !== sessionToken))
-    return res.writeHead(403).end();
+  if (desktop) {
+    if (!windowData?.accept(req,hub.clients)) return res.writeHead(403).end();
+  } else {
+    const origin = req.headers.origin;
+    if (!siteAsset || req.headers.host !== originUrl.host || (origin !== undefined && origin !== allowedOrigin))
+      return res.writeHead(403).end();
+    if (req.method === 'POST' && (origin !== allowedOrigin || req.headers['x-rovewire-session'] !== sessionToken))
+      return res.writeHead(403).end();
+  }
   if (req.method !== 'GET' && req.method !== 'POST') return res.writeHead(405).end();
 
   let url;
@@ -415,35 +521,32 @@ const web = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (req.method === 'GET' && pathname === '/status') {
-    res.setHeader('X-Rovewire-Session', sessionToken);
-    return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: true });
+    if (siteAsset) res.setHeader('X-Rovewire-Session', sessionToken);
+    return sendJson(res, 200, { ...hub.statusPayload(), mediaPlayback: !!siteAsset,
+      ...(desktop && state.ready && !restoringHosts &&
+        {exitImpact:hub.exitImpact(lan?.pairing.connected===true)}) });
   }
 
   if (req.method === 'GET' && pathname === '/api/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
-      Connection: 'keep-alive',
+      Connection: desktop ? 'close' : 'keep-alive',
     });
     res.flushHeaders?.();
     const id = hub.addSseClient(res);
     if (id) res.once('close',()=>lan?.closeClient(id));
     const keepalive = setInterval(() => {
-      try { if (!res.write(': ping\n\n')) res.destroy(); } catch { clearInterval(keepalive); }
+      try { if (!res.writableNeedDrain) res.write(': ping\n\n'); } catch { clearInterval(keepalive); }
     }, 20000);
     keepalive.unref?.();
     res.on('close', () => clearInterval(keepalive));
     return;
   }
 
-  const asset = req.method === 'GET' && workbenchAsset(pathname);
-  if (asset) {
-    res.writeHead(200, { 'Content-Type': asset.type + '; charset=utf-8' });
-    return res.end(asset.bytes);
-  }
-
   try {
-    if (req.method === 'POST' && pathname === '/api/shutdown') {
+    if (siteAsset && req.method === 'GET' && await siteAsset(pathname,res)) return;
+    if (siteAsset && req.method === 'POST' && pathname === '/api/shutdown') {
       await readJsonBody(req);
       res.once('finish', () => void stop());
       return sendJson(res, 202, {status:'stopping'});
@@ -454,6 +557,13 @@ const web = http.createServer(async (req, res) => {
       if (!lan) throw lanError('invalid_identity');
       if (!hub.clients.get(id)?.res || typeof input?.action !== 'string') throw lanError('grant_denied');
       return sendJson(res,200,await lan.pairing.action(input,id));
+    }
+    if (!state.ready && retryGateway && req.method==='POST' && pathname==='/api/connections') {
+      const input=await readJsonBody(req);
+      if (input.action!=='retry-gateway' || input.instance!==state.instance)
+        return sendJson(res,409,{code:'gateway_unavailable'});
+      retryGateway?.();
+      return sendJson(res,200,{});
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
     const pick = /^\/api\/agents\/([a-z-]+)\/pick-workspace$/.exec(pathname);
@@ -505,7 +615,8 @@ const web = http.createServer(async (req, res) => {
       : errCode === 'gateway_unavailable' ? 503
       : 422;
     return sendJson(res, httpStatus, {
-      status:'error', code:errCode, effect:err.effect, message:message(err),
+      status:'error', code:errCode, effect:err.effect, message:errCode,
+      historyProgress:historyProgress(err),
       ...(errCode === 'outcome_unknown' && {
         requestId:err.requestId,
         ...(err.stage === 'refresh' && {stage:'refresh', refreshCode:code(err.cause), confirmed:err.confirmed}),
@@ -564,8 +675,8 @@ const web = http.createServer(async (req, res) => {
         const exchange = () => scheduler.run(x.op, () => {
           // A binding or a workspace grant may have changed during admission.
           requireTarget();
-          return hostExchange(request);
-        }, x.body);
+          return hostExchange(request, revision);
+        }, x.body, {target:x.target});
         const data = ['session.bind','session.create'].includes(x.op)
           ? (await hub.openExchange(request, exchange)).data : await exchange();
         return sendJson(res,200,{status:'ok',body:{method,data}});
@@ -627,15 +738,18 @@ const web = http.createServer(async (req, res) => {
       if (req.method === 'GET' && ['snapshot','history','candidates'].includes(op)) {
         const param = name=>url.searchParams.get(name) || '';
         const query = op === 'history' ? {before:param('before'),through:param('through')} :
-          op === 'candidates' ? {kind:param('kind') || 'file',query:param('query')} : {};
+          op === 'candidates' ? {kind:param('kind') || 'file',query:param('query'),
+            ...(param('page') && {page:param('page')})} :
+          /^[0-9a-f-]{36}$/.test(param('rowsTag')) ? {rowsTag:param('rowsTag')} : {};
         const result = remote ? await lan.request(op,sessionKey,query,client)
           : await sessionRead(hub,sessionKey,op,query,client);
         return sendJson(res,200,result);
       }
       if (req.method === 'POST') {
         const body = await readJsonBody(req);
+        const local = () => sessionAction(hub,sessionKey,op,body);
         const result = remote ? await lan.request(op,sessionKey,body,client)
-          : await sessionAction(hub,sessionKey,op,body);
+          : hub.completions ? await hub.completions.local(sessionKey,op,body,local) : await local();
         return sendJson(res,200,result);
       }
     }
@@ -683,34 +797,59 @@ const server = net.createServer((socket) => {
   });
 });
 
+function serviceState() {
+  return {
+    instance:state.instance,
+    service:closing ? 'stopping' : 'ready',
+    ready:state.ready,
+    gateway:state.gateway.state,
+    activeTasks:hub.exitImpact().activeTasks,
+    pairedOnline:lan?.pairing.connected === true,
+    ...(state.gateway.error && {error:state.gateway.error}),
+  };
+}
+
 export async function serve(options = {}) {
   ({desktop, verifyHost} = options);
-  loadAssets();
+  const site = options.site;
+  if ([!!site, !!desktop, !!options.headless].filter(Boolean).length !== 1 ||
+      (!site && (options.control || options.port != null || verifyHost))) throw Error('Invalid service mode');
   startLan(options.lan);
   try {
-    if (options.control) {
-      server.listen(options.control);
-      await once(server, 'listening');
-    }
-    try {
-      web.listen(options.port ?? 17860, ip);
-      await once(web, 'listening');
-    } catch (err) {
-      if (err.code !== 'EADDRINUSE') throw err;
-      web.listen(0, ip);
-      await once(web, 'listening');
-    }
-    originUrl = new URL('http://' + ip + ':' + web.address().port + '/');
-    state.workbench = {state:'ready', url:originUrl.href};
-    process.once('SIGTERM', stop);
-    process.once('SIGINT', stop);
-    if (desktop) {
+    if (site) {
+      siteAsset = site;
+      if (options.control) {
+        server.listen(options.control);
+        await once(server, 'listening');
+      }
+      try {
+        web.listen(options.port ?? 17860, ip);
+        await once(web, 'listening');
+      } catch (err) {
+        if (err.code !== 'EADDRINUSE') throw err;
+        web.listen(0, ip);
+        await once(web, 'listening');
+      }
+      originUrl = new URL('http://' + ip + ':' + web.address().port + '/');
+      state.workbench = {state:'ready', url:originUrl.href};
+      console.log(originUrl.href);
+    } else if (desktop) {
+      originUrl = privateOrigin;
       desktop.socket.once('close', () => {
         if (!closing) { process.exitCode = 1; void stop(); }
       });
-      await desktop.ready(originUrl.href);
-    } else console.log(originUrl.href);
-    if (!closing) starting = start().catch(gatewayError);
+      const binding = await desktop.ready(state.instance, stop);
+      if (!closing) {
+        hub.enableCompletionNotifications();
+        windowData = attachWindow(web,binding);
+      }
+    }
+    if (!closing) {
+      process.once('SIGTERM', stop);
+      process.once('SIGINT', stop);
+      starting = start().catch(gatewayError);
+    }
+    return {status:serviceState, stop, initialized:starting};
   } catch (err) {
     desktop?.socket.destroy();
     await stop();

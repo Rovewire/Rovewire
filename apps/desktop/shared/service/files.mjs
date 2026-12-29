@@ -1,9 +1,8 @@
-import { uiModule } from './layout.mjs';
+import { attachmentKind, validateAttachments } from './transfer-policy.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { link, mkdir, open, unlink, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-const { attachmentKind, checkAttachments: validateAttachments } = await uiModule('attachments');
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = message => { throw Object.assign(Error(message), { code: 'invalid_request' }); };

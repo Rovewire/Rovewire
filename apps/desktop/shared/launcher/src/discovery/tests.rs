@@ -11,6 +11,13 @@ use std::{
 };
 use tempfile::TempDir;
 
+#[test]
+fn path_limits_count_windows_units_instead_of_utf8_bytes() {
+    assert!(valid_path_length(&"工作区".repeat(500)));
+    assert!(valid_path_length(&"a".repeat(32_760)));
+    assert!(!valid_path_length(&"🧭".repeat(16_381)));
+}
+
 struct Fixture {
     root: TempDir,
     registered: Vec<PathBuf>,
@@ -110,7 +117,12 @@ impl DesktopPlatform for Fixture {
     fn acquire_instance(&self) -> io::Result<Instance<()>> {
         unreachable!()
     }
-    fn open_browser(&self, _: &str) -> io::Result<()> {
+    fn open_window(
+        &self,
+        _: &Layout,
+        _: &mut Self,
+        _: &crate::platform::WindowLaunch,
+    ) -> io::Result<crate::platform::WindowWake<'_>> {
         unreachable!()
     }
     fn spawn_owned(&self, _: (), _: &Layout, _: &str, _: &str) -> io::Result<Self> {
@@ -893,6 +905,24 @@ fn qoder_rollback_keeps_the_stable_path_but_revalidates_its_identity() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn aliased_home_keeps_versioned_installations_recheckable() {
+    let f = Fixture::new();
+    let profile = f.path("profiles/active user");
+    fs::create_dir_all(&profile).unwrap();
+    std::os::unix::fs::symlink(&profile, f.path("~")).unwrap();
+    let kimi = f.path("~/.kimi-code/bin/kimi-2.10.2.exe");
+    let qoder = f.path("~/.qoder/bin/qodercli/qodercli.exe");
+    cli(&kimi);
+    cli(&qoder);
+    f.expect(&f.find("kimi-code", &[], None), "native", &kimi);
+    f.expect(&f.find("qoder", &[], None), "native", &qoder);
+    let other = f.path("downloads/kimi-2.10.2.exe");
+    cli(&other);
+    assert!(f.find("kimi-code", &[], Some(&other)).is_empty());
+}
+
 #[test]
 fn kimi_named_versions_are_scoped_to_the_installer() {
     let f = Fixture::new();
@@ -937,7 +967,8 @@ fn local_ansi_shortcut_without_id_list_uses_the_path_suffix() {
 #[test]
 fn automatic_shortcuts_cannot_authorize_network_installs() {
     let local_drive = |path: &Path| path.starts_with(r"C:\");
-    let automatic = Scope::Automatic(&local_drive);
+    let batch = paths::Batch::new(&local_drive);
+    let automatic = Scope::Automatic(&batch);
     for target in [
         r"\\files\tools\ZCode.exe",
         r"\\wsl.localhost\Ubuntu\opt\ZCode.exe",
@@ -1164,9 +1195,10 @@ fn picked_native_and_js_entries_revalidate_on_local_or_unc_temp() {
     let native = dirs[1].join("copilot.exe");
     cli(&native);
     let automatic = |drive: &dyn Fn(&Path) -> bool| {
+        let batch = paths::Batch::new(drive);
         let mut scanner = Scanner {
             platform: &f,
-            scope: Scope::Automatic(drive),
+            scope: Scope::Automatic(&batch),
             location: &location,
             found: BTreeMap::new(),
             manual: None,

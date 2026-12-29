@@ -37,11 +37,25 @@ pub(super) fn serve() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let scenario = launch["installation_id"].as_str().unwrap();
+    if scenario == "hold-start" {
+        let addr = (
+            "127.0.0.1",
+            launch["listen"]["port"].as_u64().unwrap() as u16,
+        );
+        let mut signal = std::net::TcpStream::connect(addr).unwrap();
+        assert!(read(&mut input).is_none());
+        signal.write_all(b"released").unwrap();
+        return;
+    }
     let profile = profile(launch["host_ref"].as_str().unwrap(), scenario == "legacy");
     let broken = Arc::new(AtomicBool::new(scenario == "wrong-reply"));
     let flag = broken.clone();
+    let large = scenario == "large-history";
+    let long = scenario == "long-history";
+    let stalled = scenario == "stalled-history";
     std::thread::spawn(move || {
         let mut session = json!({
+            "large_history":large,"long_history":long,"stalled_history":stalled,
             "mode":{"revision":"m1","mode_id":"plan","source":"effective"},
             "model":{"revision":"r1","provider_id":"fake","model_id":"small","source":"effective",
                 "thinking_level":null,"reasoning_effort":null},
@@ -73,11 +87,14 @@ pub(super) fn serve() {
             send(&mut socket, json!({"status":"ok","body":body}));
         }
     });
-    send(&mut output, json!({
-        "ready":true, "version":"1.0", "port":port, "instance_id":instance,
-        "host_ref":launch["host_ref"], "generation":launch["generation"],
-        "installation_id":scenario
-    }));
+    send(
+        &mut output,
+        json!({
+            "ready":true, "version":"1.0", "port":port, "instance_id":instance,
+            "host_ref":launch["host_ref"], "generation":launch["generation"],
+            "installation_id":scenario
+        }),
+    );
     let mut defer_revoke = scenario == "defer-revoke";
     while let Some(x) = read(&mut input) {
         if x["op"] == "stop" {
@@ -122,10 +139,14 @@ fn profile(host: &str, legacy: bool) -> Value {
     let ops = &mut m["operations"];
     ops["resource.begin"]["kinds"] = json!(["image"]);
     for (op, direction) in [
+        ("history.page", "read"),
+        ("live.baseline", "read"),
+        ("live.pull", "subscribe"),
         ("state.read", "read"),
         ("state.wait", "subscribe"),
         ("model.list", "read"),
         ("model.select", "write"),
+        ("reasoning.select", "write"),
         ("mode.list", "read"),
         ("mode.select", "write"),
         ("permission.list", "read"),
@@ -156,14 +177,23 @@ fn profile(host: &str, legacy: bool) -> Value {
             ops[op]["scopes"] = json!(["session"]);
         }
         if op.starts_with("state.") {
-            ops[op]["kinds"] = json!(["session.permissions", "session.model", "session.interactions"]);
+            ops[op]["kinds"] = json!([
+                "session.permissions",
+                "session.model",
+                "session.interactions"
+            ]);
             if !legacy {
-                ops[op]["kinds"].as_array_mut().unwrap().push(json!("session.mode"));
+                ops[op]["kinds"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("session.mode"));
             }
         }
     }
     ops["permission.select"]["scopes"] = json!(["session_and_host_default", "session"]);
     ops["input.candidates"]["kinds"] = json!(["command"]);
+    // Every fixture advertises the wider scope. Only DSH can retain it.
+    ops["reasoning.select"]["scopes"] = json!(["session_and_host_default"]);
     if host.starts_with("dsh:") {
         ops["model.select"]["scopes"] = json!(["session_and_host_default"]);
     }
@@ -203,6 +233,61 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         "session.rename" => json!({"receipt":receipt, "title":x["body"]["title"]}),
         "session.archive" => json!({"receipt":receipt, "archived":x["body"]["archived"]}),
         "context.compact" => json!({"receipt":receipt}),
+        "live.baseline" => json!({
+            "active":true,"epoch":"epoch","after":"0","turn_id":"t","attempt_id":"a",
+            "blocks":[],"pending_interactions_summary":summary,"pending_ids":[],"truncated":false,"gaps":[]
+        }),
+        "live.pull" => json!({"epoch":"epoch","next":"0","frames":[],"has_more":false}),
+        "history.page" if session["stalled_history"] == true => {
+            let previous = x["route"]["checkpoint"].as_u64().unwrap_or(0);
+            json!({"checkpoint":previous+1, "records":[], "has_more":true})
+        }
+        "history.page" if session["long_history"] == true => {
+            let previous = x["route"]["checkpoint"].as_u64().unwrap_or(0);
+            if previous >= 196 {
+                json!({"checkpoint":196,"records":[],"has_more":false})
+            } else {
+                let page = previous + 1;
+                let records = (0..50)
+                    .map(|n| {
+                        let id = format!("turn-{page}-{n}");
+                        json!({"key":id,"kind":"turn.changed","entity_id":id,
+                        "payload":{"turn_id":id,"status":"completed"}})
+                    })
+                    .collect::<Vec<_>>();
+                json!({"checkpoint":page,"has_more":page<196,"records":records})
+            }
+        }
+        "history.page" => {
+            let records = if x["route"]["checkpoint"] == "1" {
+                json!([])
+            } else if session["large_history"] == true {
+                let mut blocks = Vec::new();
+                for i in 0..6 {
+                    blocks.push(json!({"block_id":format!("text-{i}"),"order":i.to_string(),
+                        "kind":"text","revision":"1","availability":"available",
+                        "truncated":false,"text":"测".repeat(20000)}));
+                }
+                for i in 6..15 {
+                    blocks.push(json!({"block_id":format!("call-{i}"),"order":i.to_string(),
+                        "kind":"tool_execution","revision":"1","availability":"available",
+                        "truncated":false,"tool":{"call_id":format!("tool-{i}"),"name":"read",
+                            "phase":"end","status":"completed","arguments_state":"available",
+                            "arguments":"x".repeat(30000)}}));
+                }
+                json!([{"key":"large","entity_id":"large","kind":"message.committed",
+                    "payload":{"message_id":"large","role":"assistant","blocks":blocks}}])
+            } else {
+                json!([{"key":"call","kind":"tool.execution","entity_id":"call","payload":{
+                    "block_id":"call","order":"0","revision":"1","kind":"tool_execution",
+                    "truncated":false,"availability":"available","tool":{
+                        "call_id":"call","name":"read","phase":"end","status":"completed",
+                        "arguments_state":"available","arguments":"notes.txt","output":"example result"
+                    }
+                }}])
+            };
+            json!({"records":records,"checkpoint":"1","has_more":false})
+        }
         "state.read" | "state.wait" => {
             // Deliberately report all fields, including those a reader cannot see.
             let mut state = json!({
@@ -226,14 +311,26 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }),
         "model.select" => {
             let scope = &profile["operations"]["model.select"]["scopes"][0];
-            assert_eq!(x["body"], json!({
-                "provider_id":"fake","model_id":"group/large","scope":scope
-            }));
+            assert_eq!(
+                x["body"],
+                json!({
+                    "provider_id":"fake","model_id":"group/large","scope":scope
+                })
+            );
             assert_eq!(x["if_match"]["entity_revision"], "r1");
             let current = &mut session["model"];
             current["model_id"] = x["body"]["model_id"].clone();
             current["revision"] = json!("r2");
             json!({"receipt":receipt,"current":current,"scope_effect":scope,"revision":"r2"})
+        }
+        "reasoning.select" => {
+            let scope = &profile["operations"]["reasoning.select"]["scopes"][0];
+            let current = &mut session["model"];
+            assert_eq!(x["body"]["model_id"], current["model_id"]);
+            assert_eq!(x["if_match"]["entity_revision"], current["revision"]);
+            current["reasoning_effort"] = x["body"]["reasoning_effort"].clone();
+            current["revision"] = json!("r3");
+            json!({"receipt":receipt,"current":current,"scope_effect":scope,"revision":"r3"})
         }
         "mode.list" => json!({
             "has_more":false, "current":session["mode"],
@@ -261,9 +358,12 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }
         "interaction.read" => json!({"pending":session["pending"]}),
         "interaction.respond" => {
-            assert_eq!(x["body"], json!({
-                "interaction_id":"prompt","revision":"i1","answer":{"decision":"allow_once"}
-            }));
+            assert_eq!(
+                x["body"],
+                json!({
+                    "interaction_id":"prompt","revision":"i1","answer":{"decision":"allow_once"}
+                })
+            );
             assert_eq!(count, 1);
             session["pending"] = json!([]);
             json!({"receipt":receipt})
@@ -285,7 +385,12 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         }
         "message.submit" => {
             assert_eq!(x["resources"]["shot"]["media_type"], "image/png");
-            assert!(x["resources"]["shot"]["data"].as_str().unwrap().starts_with("iVBOR"));
+            assert!(
+                x["resources"]["shot"]["data"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("iVBOR")
+            );
             json!({"receipt":{"state":"accepted","effect":"admitted","receipt_id":x["request_id"],
                 "client_message_id":x["body"]["client_message_id"]}})
         }

@@ -16,6 +16,11 @@ mod shortcut;
 mod tests;
 mod windows;
 
+// Shell paths are UTF-16. A byte cap would exclude non-ASCII installations.
+fn valid_path_length(value: &str) -> bool {
+    value.encode_utf16().take(32_761).count() <= 32_760
+}
+
 const SESSION_RULES: [&str; 10] = [
     include_str!("../rules/zcode.json"),
     include_str!("../rules/kimi-code.json"),
@@ -122,7 +127,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
     ) {
         let id = rule["agent_id"].as_str().unwrap();
         let origin = source["type"].as_str().unwrap();
-        if entry.to_str().is_none_or(|s| s.len() > 1024)
+        if !entry.to_str().is_some_and(valid_path_length)
             || self.found.len() >= 256
             || !self.scope.is_file(entry)
             || package.is_some_and(|(root, _)| !self.scope.allows(root))
@@ -267,18 +272,16 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
         for s in p["sources"].as_array().unwrap() {
             let origin = s["type"].as_str().unwrap();
             if let Some(file) = self.manual {
-                if origin == "winget"
-                    && same(file, expand(s["entry"].as_str().unwrap()).to_str().unwrap())
-                {
-                    self.record(&rule, s, file, None);
-                } else if origin == "known_path"
+                let winget = origin == "winget"
+                    && same(file, expand(s["entry"].as_str().unwrap()).to_str().unwrap());
+                let version_path = origin == "known_path"
                     && s["version_depth"] == 1
                     && file.parent() == Some(&(self.location)(s["path"].as_str().unwrap()))
                     && file.file_name().is_some_and(|n| {
                         n.to_string_lossy()
                             .starts_with(|c: char| c.is_ascii_digit())
-                    })
-                {
+                    });
+                if winget || version_path {
                     self.record(&rule, s, file, None);
                 } else if origin == "npm" {
                     if matches!(self.scope, Scope::Share(_)) {
@@ -385,6 +388,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
 pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value> {
     let mut dirs = Vec::new();
     let local_drive;
+    let batch;
     let scope = if let Some(file) = manual {
         let Some(scope) = Scope::selected(file).filter(|s| s.is_file(file)) else {
             return Vec::new();
@@ -392,7 +396,8 @@ pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value
         scope
     } else {
         local_drive = platform.discovery_drive_filter();
-        let scope = Scope::Automatic(&local_drive);
+        batch = paths::Batch::new(&local_drive);
+        let scope = Scope::Automatic(&batch);
         dirs.push(expand("${APPDATA}/npm"));
         dirs.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
         dirs.retain(|p| scope.allows(p));

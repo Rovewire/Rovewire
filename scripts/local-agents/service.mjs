@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { layout } from '../../apps/desktop/shared/service/layout.mjs';
 import { here, root, build } from './paths.mjs';
 import './development.mjs';
+import { flutterSite } from './flutter-site.mjs';
 
 process.umask(0o077);
 const control = process.platform === 'win32' ? '\\\\.\\pipe\\rovewire-agents-r3' : root + '/control.sock';
@@ -51,11 +52,11 @@ async function ensureStarted() {
     process.exitCode = 1;
     return;
   }
-  console.error(current.workbench.url);
-  console.log(current.instance);
+  console.log('Rovewire '+current.workbench.url);
 }
 
 if (action === 'start') {
+  flutterSite();
   await ensureStarted();
 } else if (action === 'serve') {
   if (process.env.ROVEWIRE_ADAPTER_INTEGRATION) {
@@ -66,7 +67,7 @@ if (action === 'start') {
     layout.common = resolve(destination, 'common');
   }
   const { serve } = await import('../../apps/desktop/shared/service/service.mjs');
-  await serve({control, verifyHost:async (...args) => (await import('./verify.mjs')).verify(...args)});
+  await serve({control, site:flutterSite(), verifyHost:async (...args) => (await import('./verify.mjs')).verify(...args)});
 } else {
   const client = net.connect(control, () => client.write(action || 'status'));
   client.on('error', () => process.exit(3));

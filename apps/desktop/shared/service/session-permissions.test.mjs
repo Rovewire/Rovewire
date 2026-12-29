@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layout } from './layout.mjs';
-import { resolve } from 'node:path';
-layout.uiPackageDir = resolve(import.meta.dirname, '../../../../packages/ui');
-const { SessionHub } = await import('./session-hub.mjs');
+import { SessionHub } from './session-hub.mjs';
 
 for (const [host, id] of Object.entries({
   codex:'workspace-write', dsh:'default', 'claude-code':'acceptEdits', antigravity:'request-review',

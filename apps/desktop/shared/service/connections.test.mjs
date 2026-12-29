@@ -1,5 +1,5 @@
 import test from 'node:test';
-import {generateKeyPairSync,sign} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, realpathSync, renameSync, symlinkSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,21 +17,50 @@ function scratch(prefix) {
 }
 const root=scratch('rw-connections-');
 mkdirSync(join(root,'config'));
-Object.assign(layout,{root,settingsFile:join(root,'config/settings.json'),
-  uiPackageDir:join(import.meta.dirname,'../../../../packages/ui')});
+Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
 const {SessionHub}=await import('./session-hub.mjs');
 const {settings}=await import('./workspaces.mjs');
-const builtinVersion=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8')).catalog_version;
+const frozen=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8'));
+const builtinVersion=frozen.catalog_version;
+const [major,minor,patch]=builtinVersion.split('.').map(Number);
+const newerVersion=[major,minor,patch+1,26,1225,1].join('.');
 test.after(()=>rmSync(root,{recursive:true,force:true}));
+
+test('first onboarding overlaps discovery once and a manual scan always fetches fresh rows',async()=>{
+  const dir = scratch('rw-new-');
+  try {
+    mkdirSync(join(dir,'config'));
+    const calls=[];
+    const desktop={async invoke(method,params){
+      calls.push([method,params]);
+      return [{installation_id:'i'+calls.length,agent_id:'dsh',presence:'present'}];
+    }};
+    const manager = new ManagedConnections({dir,desktop,changed:()=>{}});
+    manager.primeOnboarding();
+    manager.primeOnboarding();
+    assert.deepEqual(calls,[['discovery.scan',{entries:[]}]]);
+    assert.equal(manager.rows.length,0);
+    assert.equal(existsSync(join(dir,'config/installations.json')),false);
+    await manager.action({action:'scan'});
+    assert.equal(manager.rows[0].installation_id,'i1');
+    assert.equal(calls.length,1);
+    await manager.action({action:'scan'});
+    assert.equal(calls.length,2);
+    assert.equal(manager.rows[0].presence,'missing');
+    assert.equal(manager.rows[1].installation_id,'i2');
+    manager.primeOnboarding();
+    assert.equal(calls.length,2);
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
 
 test('single selection, scoped hot grants, failed B, busy cancellation and crash recovery',async()=>{
   const rows=['a','b','c'].map(id=>({installation_id:id,agent_id:id==='c'?'pi':'dsh',
     entry_path:process.execPath,kind:'native',presence:'present'}));
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
-    pi:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
-    dsh:{version:'0.0.2.26.1225.1',size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
+    pi:{version:newerVersion,size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
+    dsh:{version:newerVersion,size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   const trust=manager=>{
     manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
@@ -44,10 +73,11 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
       if (method==='discovery.scan') return structuredClone(rows);
       if (method==='picker.workspace') return {path:root};
       if (method==='picker.adapter') return {selected:true};
+      if (method==='adapter.verify' && params.bundled) return {bundled:false};
       if (method==='adapter.verify'&&!downloaded) throw Object.assign(Error(),{code:'not_installed'});
       if (method==='adapter.install') {
         if (!params.offline) {
-          assert.equal(params.asset.version,'0.0.2.26.1225.1');
+          assert.equal(params.asset.version,newerVersion);
           assert.equal(params.asset.sha256,(params.agent_id==='pi'?'c':'b').repeat(64));
         }
         progress({received:4,total:8});
@@ -107,7 +137,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   assert.equal(slots.dsh.chat_ready,true);
   downloaded=false;
   await act('connect','c');
-  assert.equal(manager.connections.pi.adapter_version,'0.0.2.26.1225.1');
+  assert.equal(manager.connections.pi.adapter_version,newerVersion);
   const receipt=manager.read('update-pi',null);
   assert.equal(receipt.current.payload,payload);
   assert.equal(receipt.previous,null);
@@ -137,7 +167,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   trust(manager);
   await act('check-updates');
   await act('update','dsh');
-  assert.equal(manager.updates.current('dsh'),'0.0.2.26.1225.1');
+  assert.equal(manager.updates.current('dsh'),newerVersion);
   assert.equal(slots.dsh,before);
   assert.equal(manager.connections.dsh.adapter_version,builtinVersion);
   assert.deepEqual(manager.directories,grants);
@@ -147,7 +177,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   manager=new ManagedConnections(options);
   manager.updates=new AdapterUpdates(manager,manager.updates.known,[publicKey.export({format:'pem',type:'spki'})]);
   await manager.recover();
-  assert.equal(manager.connections.dsh.adapter_version,'0.0.2.26.1225.1');
+  assert.equal(manager.connections.dsh.adapter_version,newerVersion);
   assert.deepEqual(manager.directories,grants);
   assert.equal(slots.dsh.installation_id,'a');
   assert.equal(slots.dsh.chat_ready,true);
@@ -173,9 +203,10 @@ test('private inventory, opt-in sync, alias deduplication, late join, additive r
     const snapshots=new Map();
     let pick=other;
     const manager=new ManagedConnections({dir:data,identity:'a'.repeat(64),changed(){},busy:()=>false,
-      desktop:{invoke(method){
+      desktop:{invoke(method,params){
         if(method==='discovery.scan')return rows;
         if(method==='picker.workspace')return {path:pick};
+        if(method==='adapter.verify' && params.bundled)return {bundled:false};
         return {adapter:process.execPath,adapter_version:builtinVersion};
       }},
       command({op,agent_id:id,launch,workspaces,grants_revision}){
@@ -224,7 +255,8 @@ test('a pending Codex registration cannot block other agents or lose a concurren
   const started=Promise.withResolvers(),release=Promise.withResolvers();
   let first=true;
   const manager=new ManagedConnections({dir,identity:'a'.repeat(64),changed(){},busy:()=>active,
-    desktop:{invoke:method=>method==='discovery.scan'?rows:{adapter:process.execPath,adapter_version:builtinVersion}},
+    desktop:{invoke:(method,params)=>method==='discovery.scan'?rows:
+      params.bundled?{bundled:false}:{adapter:process.execPath,adapter_version:builtinVersion}},
     async command({agent_id:id,op,launch,workspaces,grants_revision}){
       if(op==='host.status')return slots.get(id)??{state:'stopped'};
       if(op==='host.inventory')return {roots:[{path:join(dir,id),count:1}]};
@@ -306,6 +338,7 @@ function managedFixture(t,agents=additional,hub) {
     changed(){ for (const job of manager.jobs.values()) phases.add(job.phase); },
     desktop:{async invoke(method,params){
       invocations.push({method,params});
+      if (method==='adapter.verify' && params.bundled) return fixture.probe?.()??{bundled:false};
       const response=await fixture.onInvoke?.(method,params);
       if (response) return response;
       if (method==='discovery.scan') return structuredClone(rows);
@@ -314,11 +347,11 @@ function managedFixture(t,agents=additional,hub) {
       return {adapter:join(dir,'adapters',params.agent_id,'launch.mjs'),
         adapter_version:params.asset?.version??builtinVersion};
     }},
-    async command(request){
+    async command(request,signal){
       const {op,agent_id:id,launch}=request;
       commands.push([id,op]);
       const slot=slots.get(id);
-      const response=await fixture.onCommand?.(request);
+      const response=await fixture.onCommand?.(request,signal);
       if (response) return response;
       if (op==='host.status') return slot??{state:'stopped'};
       if (op==='host.register') {
@@ -830,7 +863,10 @@ test('a pending recovery inventory cannot block the next installation or overwri
     // The fixture simulates discovery and verification in memory.
     assert.ok(await Promise.race([second.promise,new Promise(resolve=>setImmediate(resolve))]));
     assert.deepEqual(scans,['hermes']);
+    const restoring=()=>manager.snapshot().installations.filter(i=>i.restoring).map(i=>i.agent);
+    assert.deepEqual(restoring(),['hermes','zcode']);
     await act('disable','hermes');
+    assert.deepEqual(restoring(),['zcode']);
   } finally {
     release.resolve();
     await recovering;
@@ -838,6 +874,7 @@ test('a pending recovery inventory cannot block the next installation or overwri
   assert.equal(manager.counts.has('hermes-1'),false);
   assert.equal(manager.connections.hermes.enabled,false);
   assert.deepEqual(scans,['hermes','zcode']);
+  assert.equal(manager.snapshot().installations.some(i=>i.restoring),false);
   assert.equal(manager.live.get('zcode').state,'connected');
 });
 
@@ -2012,11 +2049,155 @@ test('a redirected hosts directory cannot create state inside a native installat
   assert.deepEqual(f.manager.connections,{});
 });
 
+function packagedFixture(t) {
+  const f=managedFixture(t,['pi']);
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const adapters=Object.fromEntries(Object.entries(frozen.adapters).map(([id,{artifacts:[pin]}])=>
+    [id,{version:builtinVersion,size_bytes:pin.size_bytes,sha256:pin.sha256,notes:'Initial release'}]));
+  const signed=adapters=>{
+    const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters});
+    return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
+  };
+  const receipt=signed(adapters);
+  const index=JSON.stringify(receipt);
+  const install={agent_id:'pi',bundled:true,asset:adapters.pi,
+    index_sha256:createHash('sha256').update(index).digest('hex')};
+  f.manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
+  f.manager.updates.download=()=>{ f.downloads++; throw Error('offline'); };
+  f.probe=()=>({bundled:true,index});
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.install') {
+      assert.deepEqual(params,install);
+      return {adapter:process.execPath,adapter_version:builtinVersion};
+    }
+  };
+  return Object.assign(f,{receipt,install,index,signed,downloads:0});
+}
+
+test('first connect installs the paired ZIP while a background update check is still pending',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act}=f;
+  await manager.scan();
+  const gate=Promise.withResolvers();
+  manager.updates.download=()=>{ f.downloads++; return gate.promise; };
+  const checking=manager.updates.refresh();
+  try {
+    await act('connect','pi-1');
+    assert.equal(manager.updates.checking,true);
+    assert.equal(f.downloads,1);
+    assert.equal(f.launches.length,1);
+    assert.deepEqual(f.invocations.filter(i=>i.method.startsWith('adapter.')),[
+      {method:'adapter.verify',params:{agent_id:'pi',bundled:true}},
+      {method:'adapter.install',params:f.install},
+    ]);
+    assert.equal(f.phases.has('download'),false);
+    assert.deepEqual(manager.read('update-pi'),{current:f.receipt,previous:null});
+    assert.equal(manager.connections.pi.adapter_version,builtinVersion);
+    assert.deepEqual(fixtureUpdates(manager).selectedAsset('pi'),f.install.asset);
+  } finally {
+    gate.reject(Error('offline'));
+    await checking;
+  }
+  f.probe=()=>assert.fail('a verified cache should restore without opening packaged files');
+  f.slots.clear();
+  const restored=reloadManager(f);
+  restored.updates=new AdapterUpdates(restored,manager.updates.known,manager.updates.keys);
+  await restored.recover();
+  assert.equal(restored.live.has('pi'),true);
+  assert.deepEqual(restored.updates.selectedAsset('pi'),f.install.asset);
+});
+
+test('a newer offer stays optional and explicit update and rollback retain both signed receipts',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act}=f;
+  const latest={...f.install.asset,version:newerVersion,sha256:'a'.repeat(64)};
+  const offer=f.signed({pi:latest});
+  manager.updates.download=async()=>{ f.downloads++; return JSON.stringify(offer); };
+  await manager.scan();
+  await act('check-updates');
+  await act('connect','pi-1');
+  assert.equal(manager.updates.current('pi'),builtinVersion);
+  assert.equal(manager.updates.snapshot().rows.find(r=>r.id==='pi').available,true);
+  f.probe=()=>assert.fail('an update or rollback used a packaged ZIP');
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.install') {
+      assert.deepEqual(params,{agent_id:'pi',asset:latest});
+      return {adapter:process.execPath,adapter_version:latest.version};
+    }
+    if (method==='adapter.verify') assert.deepEqual(params,{agent_id:'pi',asset:f.install.asset});
+  };
+  await act('update','pi');
+  assert.deepEqual(manager.read('update-pi'),{current:offer,previous:f.receipt});
+  await act('rollback','pi');
+  assert.deepEqual(manager.updates.selectedAsset('pi'),f.install.asset);
+  assert.equal(f.launches.length,1);
+  assert.equal(f.downloads,1);
+});
+
+test('packaged failures never fetch another version or commit an unregistered receipt',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act,probe,onInvoke}=f;
+  await manager.scan();
+  f.probe=()=>{throw Object.assign(Error(),{code:'invalid_package'});};
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_package'});
+  f.probe=()=>({bundled:true,index:f.index.replace('Initial','Altered')});
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_index'});
+  f.probe=probe;
+  const keys=manager.updates.keys;
+  manager.updates.keys=[];
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_index'});
+  manager.updates.keys=keys;
+  assert.equal(f.invocations.some(i=>i.method==='adapter.install'),false);
+  f.onInvoke=method=>{
+    if (method==='adapter.install') throw Object.assign(Error(),{code:'invalid_package'});
+  };
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_package'});
+  f.onInvoke=method=>method==='adapter.install' && {adapter:process.execPath,adapter_version:newerVersion};
+  await assert.rejects(act('connect','pi-1'),{code:'invalid_package'});
+  assert.equal(f.commands.length,0);
+  f.onInvoke=onInvoke;
+  f.onCommand=({op})=>{
+    if (op==='host.register') throw Object.assign(Error(),{code:'bad_ready'});
+  };
+  await assert.rejects(act('connect','pi-1'),{code:'bad_ready'});
+  assert.equal(f.downloads,0);
+  assert.deepEqual(manager.connections,{});
+  assert.equal(manager.read('update-pi',null),null);
+  assert.equal(f.launches.length,0);
+});
+
+test('manual import still requires the picker and a later repair keeps the original selection',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act,probe,onInvoke}=f;
+  await manager.scan();
+  f.probe=()=>assert.fail('manual import used a packaged ZIP');
+  f.onInvoke=(method,params)=>{
+    if (method==='picker.adapter') return {selected:true};
+    if (method==='adapter.install') {
+      assert.deepEqual(params,{agent_id:'pi',offline:true});
+      return {adapter:process.execPath,adapter_version:builtinVersion};
+    }
+  };
+  await act('offline','pi-1');
+  assert.equal(f.invocations.filter(i=>i.method==='picker.adapter').length,1);
+  const pair=manager.read('update-pi');
+  f.probe=probe;
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.verify') throw Object.assign(Error(),{code:'not_installed'});
+    return onInvoke(method,params);
+  };
+  await act('connect','pi-1');
+  assert.equal(f.downloads,0);
+  assert.equal(f.launches.length,2);
+  assert.deepEqual(manager.read('update-pi'),pair);
+  assert.deepEqual(pair.current,{builtin:builtinVersion});
+});
+
 test('the first offline install verifies a signed sibling index before selection', async t => {
   const f=managedFixture(t,['kimi-code']);
   const {manager}=f;
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
-  const asset={version:'0.0.2.26.1225.1',notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
+  const asset={version:newerVersion,notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
   const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{'kimi-code':asset}});
   const signature=sign(null,Buffer.from(payload),privateKey).toString('base64');
   const envelope={payload,signature};
@@ -2033,6 +2214,10 @@ test('the first offline install verifies a signed sibling index before selection
     }
   };
   await manager.scan();
+  await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
+  const stale=JSON.stringify({format:'rovewire-windows-x64-r3-v1',
+    adapters:{'kimi-code':{...asset,version:'0.0.0.26.1225.1'}}});
+  index={payload:stale,signature:sign(null,Buffer.from(stale),privateKey).toString('base64')};
   await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
   assert.equal(installs,0);
   assert.equal(f.launches.length,0);
@@ -2059,12 +2244,37 @@ function adapterRepairFixture(t,agent='pi') {
   return Object.assign(f,{asset,signed,receipt,requests});
 }
 
+test('a separately signed agent at the frozen version repairs from its own receipt',async t=>{
+  const f=adapterRepairFixture(t,'zcode');
+  const {manager,act}=f;
+  const asset={...f.asset,version:builtinVersion};
+  const receipt=f.signed(asset);
+  await manager.scan();
+  manager.connections.zcode={installation_id:'zcode-1',enabled:false,adapter_version:builtinVersion};
+  manager.save('update-zcode',{current:receipt,previous:null});
+  const {known,keys,download}=manager.updates;
+  manager.updates=new AdapterUpdates(manager,known,keys,download,legacy);
+  f.probe=()=>assert.fail('the adapter was never part of the frozen catalog');
+  f.onInvoke=(method,params)=>{
+    if (method==='adapter.verify') throw Object.assign(Error(),{code:'not_installed'});
+    if (method==='adapter.install') {
+      assert.deepEqual(params.asset,asset);
+      assert.equal(params.bundled,undefined);
+      return {adapter:process.execPath,adapter_version:builtinVersion};
+    }
+  };
+  await act('enable','zcode');
+  assert.deepEqual(manager.updates.selectedAsset('zcode'),asset);
+  assert.deepEqual(f.requests,[]);
+});
+
 test('manual repair reinstalls the signed archive without replacing the receipt or fetching latest',async t=>{
   const f=adapterRepairFixture(t);
   const {manager,act,asset,receipt,requests}=f;
   await manager.scan();
   await act('connect','pi-1');
   const original=f.slots.get('pi');
+  f.probe=()=>assert.fail('newer signed selections cannot use a bundled repair');
   let wrong=true;
   f.onInvoke=(method,params)=>{
     if (method==='adapter.verify') throw Object.assign(Error(),{code:wrong?'invalid_package':'not_installed'});
@@ -2210,4 +2420,52 @@ test('online receipt repair requests the exact tag and commits only after regist
   assert.deepEqual(manager.read('update-zcode'),{current:receipt,previous:null});
   assert.deepEqual(manager.updates.selectedAsset('zcode'),asset);
   assert.equal(manager.read('connections').zcode.adapter_version,asset.version);
+});
+
+test('a cold registration stays fenced until cancellation releases it and retry succeeds',async t=>{
+  const f=managedFixture(t,['dsh','codex']);
+  await f.manager.scan();
+  const started=Promise.withResolvers(), cancelled=Promise.withResolvers(), released=Promise.withResolvers();
+  f.onCommand=async({op,agent_id:id},signal)=>{
+    if (op!=='host.register' || id!=='dsh') return;
+    signal.addEventListener('abort',()=>cancelled.resolve(),{once:true});
+    started.resolve();
+    await released.promise;
+    throw Object.assign(Error(),{code:'timeout'});
+  };
+  const act=action=>f.act(action,'dsh-1');
+  const attempt=assert.rejects(act('connect'),{code:'cancelled'});
+  const row=()=>f.manager.snapshot().installations.find(r=>r.id==='dsh-1');
+  await started.promise;
+  assert.equal(row().phase,'start');
+  await act('cancel');
+  await cancelled.promise;
+  assert.equal(row().phase,'cancelling');
+  await assert.rejects(act('connect'),{code:'session_busy'});
+  await f.act('connect','codex-1');
+  released.resolve();
+  await attempt;
+  assert.equal(row().phase,undefined);
+  assert.equal(row().error,undefined);
+  assert.equal(f.manager.jobs.size,0);
+  assert.equal(f.manager.live.has('dsh'),false);
+  assert.equal(f.manager.live.has('codex'),true);
+  f.onCommand=undefined;
+  await act('connect');
+  assert.equal(row().connected,true);
+  assert.equal(f.manager.read('connections').dsh.installation_id,'dsh-1');
+});
+
+test('cancelling as ready arrives releases the matching generation instead of publishing it',async t=>{
+  const f=managedFixture(t,['dsh']);
+  await f.manager.scan();
+  f.onCommand=async({op})=>{
+    if(op==='host.register') await f.act('cancel','dsh-1');
+  };
+  await assert.rejects(f.act('connect','dsh-1'),{code:'cancelled'});
+  assert.equal(f.slots.size,0);
+  assert.equal(f.manager.live.size,0);
+  assert.equal(f.manager.errors.size,0);
+  assert.equal(f.manager.read('connections').dsh,undefined);
+  assert.equal(f.commands.filter(([,op])=>op==='host.unregister').length,1);
 });

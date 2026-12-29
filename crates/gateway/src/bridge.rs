@@ -51,6 +51,8 @@ pub struct BridgeOptions {
     pub print_identity: bool,
     /// Refuse to start a Gateway; only reuse a live instance.
     pub attach_only: bool,
+    /// Wait for this exact desktop child to finish publishing its endpoint.
+    pub owner_pid: Option<u32>,
 }
 
 /// Resolve (or lazily create) the requester key file for one data directory.
@@ -98,8 +100,12 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
         return Ok(());
     }
 
-    let running = running_endpoint(&options.data_dir)?;
-    if running.is_none() && options.attach_only {
+    let running = match options.owner_pid {
+        Some(_) if !options.attach_only => return Err("expected attach-only mode".into()),
+        Some(_) => None,
+        None => running_endpoint(&options.data_dir)?,
+    };
+    if running.is_none() && options.attach_only && options.owner_pid.is_none() {
         return Err(
             "no running Gateway to attach to; start it with `rovewire-gateway start`".into(),
         );
@@ -111,10 +117,26 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
     let mut owned = None;
     let mut link = None;
     let serve = async {
-        let endpoint_addr = if let Some(addr) = running {
+        // Both processes can prepare their private loopback endpoints at
+        // once. Only the expected owner may supply the attachment address.
+        let owned_child = if running.is_none() && options.owner_pid.is_none() {
+            Some(owned.insert(spawn_gateway(&options.config_path)?))
+        } else {
+            None
+        };
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>()?)?
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await?;
+        let endpoint_addr = if let Some(pid) = options.owner_pid {
+            timeout(STARTUP, desktop_endpoint(&options.data_dir, pid)).await??
+        } else if let Some(addr) = running {
             addr
         } else {
-            let gateway = owned.insert(spawn_gateway(&options.config_path)?);
+            let gateway = owned_child.ok_or("missing Gateway owner")?;
             let addr = await_readiness(&mut gateway.child).await?;
             // The child publishes its lock before it writes readiness. Retain that
             // exact owner so a later replacement never inherits our shutdown.
@@ -125,13 +147,6 @@ pub async fn run(options: BridgeOptions) -> Result<(), Box<dyn std::error::Error
             addr
         };
 
-        let endpoint = Endpoint::builder(presets::Minimal)
-            .secret_key(key)
-            .clear_ip_transports()
-            .bind_addr("127.0.0.1:0".parse::<std::net::SocketAddr>()?)?
-            .relay_mode(RelayMode::Disabled)
-            .bind()
-            .await?;
         let connection = timeout(STARTUP, endpoint.connect(endpoint_addr.clone(), ALPN)).await??;
         let (_, connection) = link.insert((endpoint, connection));
 
@@ -233,6 +248,32 @@ async fn await_readiness(
         Err(_) => return Err("Gateway did not announce readiness".into()),
     }
     Ok(serde_json::from_slice(&line)?)
+}
+
+async fn desktop_endpoint(
+    data_dir: &Path,
+    pid: u32,
+) -> Result<EndpointAddr, Box<dyn std::error::Error + Send + Sync>> {
+    // A starter takes the guard before atomically publishing its lock.
+    // Wait only during startup. EOF cancels this future and never stops
+    // an independently-owned Gateway.
+    let mut checks = tokio::time::interval(Duration::from_millis(40));
+    checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        checks.tick().await;
+        if crate::lifecycle::read_instance_lock(data_dir).is_none() {
+            continue;
+        }
+        let Some(record) = active_instance(data_dir)? else {
+            continue;
+        };
+        if record.pid != pid {
+            return Err("Gateway owner changed during startup".into());
+        }
+        if let Some(endpoint) = record.status()?.endpoint {
+            return Ok(serde_json::from_str(&endpoint)?);
+        }
+    }
 }
 
 fn running_endpoint(

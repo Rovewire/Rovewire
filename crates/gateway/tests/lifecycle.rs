@@ -1056,3 +1056,61 @@ async fn enabled_false_stays_disabled_across_status_and_restart() {
         adapter.events()
     );
 }
+
+#[tokio::test]
+async fn desktop_bridge_rejects_a_different_running_owner_without_stopping_it() {
+    let dir = TempDir::new().unwrap();
+    let (config, _) = bridge_config(&dir).await;
+    let mut gateway = RunningGateway::start(&config).await;
+    let pid = gateway.child.id().unwrap();
+    let wrong_pid = std::process::id();
+    assert_ne!(pid, wrong_pid);
+    let mut child = control_command(&config, "bridge")
+        .args(["--attach-only", "--owner-pid", &wrong_pid.to_string()])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let failed = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .expect("wrong owner was not rejected")
+        .unwrap();
+    drop(input);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("owner changed"));
+    assert!(failed.stdout.is_empty());
+    assert_eq!(lock_record(&dir).status().unwrap().pid, pid);
+    gateway.stop().await;
+    assert!(gateway.child.wait().await.unwrap().success());
+}
+
+#[tokio::test]
+async fn owner_pid_never_starts_a_gateway_and_eof_cancels_early_attachment() {
+    let dir = TempDir::new().unwrap();
+    let (config, _) = bridge_config(&dir).await;
+    let pid = std::process::id().to_string();
+    for args in [
+        vec!["--owner-pid", &pid],
+        vec!["--attach-only", "--owner-pid", "0"],
+    ] {
+        let failed = control_command(&config, "bridge")
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(!failed.status.success());
+        assert!(failed.stdout.is_empty());
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        control_command(&config, "bridge")
+            .args(["--attach-only", "--owner-pid", &pid])
+            .output(),
+    )
+    .await
+    .expect("EOF must cancel waiting for the owner")
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(!dir.path().join("gateway.lock").exists());
+}

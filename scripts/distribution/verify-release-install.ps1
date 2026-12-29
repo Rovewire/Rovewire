@@ -73,7 +73,7 @@ try {
         $entry.InstallLocation.TrimEnd('\') -ne $program) {
         throw 'Wrong installed application, version or default install location'
     }
-    $files = @(Get-VerifiedPayloadFiles -Program $program -Zip $payload.FullName -Exact)
+    $files = @(Get-VerifiedPayloadFiles -Program $program -Zip $payload.FullName -Exact -ReleaseVersion $ReleaseVersion)
     foreach ($link in $desktop,$start) { Test-InstallerShortcut -Path $link -Program $program }
     if ((Test-Path -LiteralPath $data) -or (Get-Process -Name Rovewire -ErrorAction SilentlyContinue)) {
         throw 'Silent setup unexpectedly launched the application or created user data'
@@ -83,6 +83,25 @@ try {
     # A real settings subdirectory exercises the silent uninstall keep policy.
     New-Item -ItemType Directory -Path $config | Out-Null
     [IO.File]::WriteAllText($marker, $token)
+
+    # Repair the installed release with the same verified installer. Keep this
+    # separate from the simulated older builds and their QA-only fault flags.
+    if ($files -cnotcontains 'service/main.mjs' -or $files -cnotcontains 'resources/adapters/index.json' -or
+        (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash -cne $digest) {
+        throw 'Expected the verified service, bundled adapter index and unchanged release installer'
+    }
+    [IO.File]::WriteAllText((Join-Path $program 'service\main.mjs'),'// repair fixture')
+    [IO.File]::Delete((Join-Path $program 'resources\adapters\index.json'))
+    Invoke-InstallerCheck -Exe $setup.FullName -Log "$temp\rovewire-release-repair.log"
+    $repaired = Get-ItemProperty -LiteralPath $key
+    if ($repaired.InstallLocation.TrimEnd('\') -ne $program -or $repaired.DisplayVersion -cne $ReleaseVersion -or
+        $repaired.UninstallString.Trim('"') -ne $uninstaller -or [IO.File]::ReadAllText($marker) -cne $token -or
+        (Get-Process -Name Rovewire -ErrorAction SilentlyContinue)) {
+        throw 'Release repair changed the installation identity or user data, or started the app'
+    }
+    Get-VerifiedPayloadFiles -Program $program -Zip $payload.FullName -Exact -ReleaseVersion $ReleaseVersion | Out-Null
+    foreach ($link in $desktop,$start) { Test-InstallerShortcut -Path $link -Program $program }
+    Write-Host 'PASS - the same release repaired a changed service and a missing offline index while retaining user data'
 } finally {
     Invoke-InstallerCheck -Exe $uninstaller -Log "$temp\rovewire-release-uninstall.log"
 }

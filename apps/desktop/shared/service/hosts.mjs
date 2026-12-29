@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { atomicJson as json } from './layout.mjs';
+import { atomicJson as json, runtimeNode } from './layout.mjs';
 import {directoryRetries,inventoryDirectories,migrateDirectoryPins,pickedDirectory,restoredDirectory,sameDirectoryPath,validDirectoryPin,workspacePath,
   settings,saveSettings,mounts,scopes,localGrants} from './workspaces.mjs';
 import { cliHostSpec, cliLabels, cliConfig } from './cli-hosts.mjs';
@@ -304,21 +304,35 @@ export class ManagedConnections {
         return {id:r.installation_id, agent:r.agent_id, label:r.label, path:r.display_path,
           version:r.version, ignored:r.ignored, missing:r.presence!=='present',
           selected:selected?.installation_id===r.installation_id,
+          ...(this.recovering && selected?.enabled && selected.installation_id===r.installation_id &&
+            {restoring:true}),
           enabled:selected?.enabled===true && selected.installation_id===r.installation_id,
           connected:active?.installation_id===r.installation_id && active.state==='connected',
           counts:this.counts.get(r.installation_id),
           error:this.errors.get(r.installation_id),
-          ...(job?.id===r.installation_id && {phase:job.phase,percent:job.percent})};
+          ...(job?.id===r.installation_id && {phase:job.controller?.signal.aborted?'cancelling':job.phase,percent:job.percent})};
       }),
     };
+  }
+  // Overlap the first automatic scan with Gateway startup. No rows are
+  // persisted or exposed until the onboarding pane requests its first scan.
+  primeOnboarding() {
+    if (this.rows.length || this.initialScan || !this.snapshot().showOnboarding) return;
+    this.initialScan = this.discover(false).catch(() => undefined);
+  }
+  async discover(manual) {
+    const entries = this.rows.filter(r=>r.manual).map(r=>r.entry_path);
+    return this.desktop.invoke(manual?'picker.installation':'discovery.scan',{entries});
   }
   async scan(manual=false) {
     if (this.scanning) throw problem('session_busy');
     this.scanning = true;
     this.changed();
     try {
-      const entries = this.rows.filter(r=>r.manual).map(r=>r.entry_path);
-      const found = await this.desktop.invoke(manual?'picker.installation':'discovery.scan',{entries});
+      const initial = this.initialScan;
+      this.initialScan = undefined;
+      // A failed prefetch is retried by the ordinary visible action.
+      const found = (!manual && initial ? await initial : undefined) ?? await this.discover(manual);
       if (manual && !found.length) throw problem('invalid_host_binary');
       const byId = new Map(this.rows.map(r=>[r.installation_id,r]));
       if (!manual) for (const r of this.rows) r.presence='missing';
@@ -340,6 +354,7 @@ export class ManagedConnections {
     if (action==='update') return this.updates.install(id);
     if (action==='scan'||action==='add') return this.scan(action==='add');
     if (action==='later') {
+      this.initialScan=undefined;
       saveSettings({...settings(),onboarding_completed:true});
       return this.changed();
     }
@@ -373,7 +388,11 @@ export class ManagedConnections {
     const job=this.jobs.get(row.agent_id);
     if (action==='cancel' || action==='confirm') {
       if (!job?.controller || job.id!==id) throw problem('stale_generation');
-      if (action==='cancel') job.controller.abort();
+      if (action==='cancel' && !job.controller.signal.aborted) {
+        if (job.phase==='commit') throw problem('stale_generation');
+        job.controller.abort();
+        this.changed();
+      }
       job.decision?.resolve(action==='confirm');
       return;
     }
@@ -438,9 +457,14 @@ export class ManagedConnections {
         });
       }
     } finally {
-      this.recovering=false;
-      this.scheduleMonitor();
-      await Promise.all([scans,manifests]);
+      // The last registration can precede its first readable catalog. Do not
+      // let an intermediate empty page look like a revoked installation.
+      try { await Promise.all([scans,manifests]); }
+      finally {
+        this.recovering=false;
+        this.scheduleMonitor();
+        this.changed();
+      }
     }
   }
   scheduleMonitor() {
@@ -466,6 +490,20 @@ export class ManagedConnections {
       }
     },15000);
     this.monitor.unref();
+  }
+  // Control capabilities belong to a specific process. Drain old work before
+  // re-registering the committed selections under a replacement owner.
+  get ownerBusy() {
+    return !!(this.recovering || this.revoking || this.updating || this.directoryRefresh ||
+      this.jobs.size || this.grantTasks.size || this.updates.jobs.size);
+  }
+  resetAfterOwnerExit() {
+    clearTimeout(this.monitor);
+    this.monitor=undefined;
+    for (const agent of this.live.keys()) this.retire(agent);
+    this.pendingReleases.clear();
+    this.restarted.clear();
+    this.changed(true);
   }
   retire(agent) {
     this.live.delete(agent);
@@ -670,7 +708,7 @@ export class ManagedConnections {
     const launch={schema_version:1,agent_id,installation_id,runtime_env:'native',state_dir,token_file,
       installation:{kind,entry_path,...(package_root && {package_root})}, listen:{host:ip,port:0},workspaces};
     if (job) job.touched=true;
-    const status=await this.command({op:'host.register',agent_id,node:process.execPath,adapter:asset.adapter,launch});
+    const status=await this.command({op:'host.register',agent_id,node:runtimeNode(),adapter:asset.adapter,launch},signal);
     const waiting=agent_id==='codex' && status.state==='waiting_for_desktop_exit';
     if ((!waiting && (status.state!=='connected' || status.grants_revision!==0)) ||
         status.installation_id!==installation_id ||
@@ -694,10 +732,22 @@ export class ManagedConnections {
     if (selected && !version) throw problem('invalid_package');
     const repair=!recovering && !exited && updates.needsReceipt(agent);
     const params={agent_id:agent};
-    let first,asset;
-    if (!selected && !offline && !recovering && updates.keys.length) {
-      try { first=await updates.firstInstall(agent); }
-      catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
+    const bundled=async()=>{
+      const probe=await updates.runLimited(()=>this.desktop.invoke('adapter.verify',
+        {agent_id:agent,bundled:true},{signal}),signal);
+      if (signal.aborted) throw problem('cancelled');
+      return updates.bundledInstall(agent,probe,params.asset);
+    };
+    let first,asset,bundle;
+    if (!selected && !offline && !recovering) {
+      // A background update check may still be waiting for the network.
+      // Only a launcher reporting no packaged release can use that offer.
+      bundle=await bundled();
+      if (bundle) first=bundle;
+      else if (updates.keys.length) {
+        try { first=await updates.firstInstall(agent); }
+        catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
+      }
     } else if (repair) {
       if (!offline) first=await updates.repairReceipt(agent);
     } else {
@@ -706,14 +756,16 @@ export class ManagedConnections {
     }
     if (signal.aborted) throw problem('cancelled');
     if (first) params.asset=first.asset;
-    if (!offline) {
+    if (!offline && !bundle) {
       try {
         asset=await updates.runLimited(()=>this.desktop.invoke('adapter.verify',params,{signal}),signal);
       } catch (e) {
-        // Online repair requires a signed release pin. A bundled rollback
-        // without one can still be restored from its exact offline archive.
-        if (recovering || params.asset?.version.split('.').length!==6 ||
-            !['not_installed','invalid_package'].includes(e.code)) throw e;
+        if (recovering || !['not_installed','invalid_package'].includes(e.code)) throw e;
+        // A damaged cache can be repaired locally only at the same pin.
+        // Never substitute the frozen ZIP for a newer or historical release.
+        if (updates.isBuiltin(agent,version)) bundle=await bundled();
+        if (bundle) params.asset=bundle.asset;
+        else if (params.asset?.version.split('.').length!==6) throw e;
       }
     }
     if (!asset) {
@@ -726,8 +778,9 @@ export class ManagedConnections {
         else if (picked?.index && !params.asset) first=updates.offlineInstall(agent,picked.index,version);
         if (first) params.asset=first.asset;
       }
-      phase(offline?'offline':'download');
-      asset=await updates.runLimited(()=>this.desktop.invoke('adapter.install',{...params,offline},{
+      phase(offline||bundle?'offline':'download');
+      const install=bundle ? {...params,bundled:true,index_sha256:bundle.index_sha256} : {...params,offline};
+      asset=await updates.runLimited(()=>this.desktop.invoke('adapter.install',install,{
         signal,progress:({received,total})=>{
           const percent=Math.floor(received*100/total);
           if (job.percent===percent) return;
@@ -868,6 +921,9 @@ export class ManagedConnections {
         await this.updates.runLimited(()=>this.inventory(agent)).catch(()=>this.counts.delete(id));
     } catch(error) {
       const {registered}=job;
+      // Cancelling before commit is not a failed installation. A rollback
+      // failure below still takes precedence over a user cancellation.
+      if (!committed && signal.aborted) error=problem('cancelled');
       if (job.touched&&!committed) {
         let slot;
         try {

@@ -1,10 +1,10 @@
-import { uiModule } from './layout.mjs';
+import { mergeLive } from './stream-state.mjs';
+import { createTurnCompletion } from './turn-completion.mjs';
+import { attachmentPolicy } from './transfer-policy.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import { readHistoryWindow } from './history-window.mjs';
+import { historyPage, readHistoryWindow } from './history-window.mjs';
 import { navigationTitle, sessionActivity } from './session-activity.mjs';
-const { mergeLive } = await uiModule('session-stream');
-const { attachmentPolicy } = await uiModule('attachments');
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
 // Raw opens expose the binding immediately. Workbench actions need the state
@@ -40,6 +40,11 @@ function sameModelState(a,b) {
     sameModel(a.model,b.model) && a.model.thinking_level === b.model.thinking_level &&
     a.model.reasoning_effort === b.model.reasoning_effort;
 }
+// A native client can change the effective model without advancing history.
+// Acknowledged permissions and execution modes are independent of that model.
+function supersededModel(previous, current, requested) {
+  return previous && current && requested && !sameModel(previous,current) && !sameModel(requested,current);
+}
 function pendingSettings(previous, op, body) {
   const settings = {...previous};
   if (op === 'model.select' || op === 'reasoning.select') {
@@ -53,10 +58,19 @@ function pendingSettings(previous, op, body) {
   return settings;
 }
 
-const toolRow = b => ({
+const toolRow = (b, allowed) => ({
   kind: 'tool', callId: b.tool.call_id, name: b.tool.name, status: b.tool.status,
-  argumentsState: b.tool.arguments_state, arguments: b.tool.arguments,
-  output: b.tool.output, availability: b.availability, restricted: b.availability === 'restricted',
+  ...(b.tool.parent_call_id && b.tool.root_call_id && {
+    parentCallId:b.tool.parent_call_id, rootCallId:b.tool.root_call_id,
+  }),
+  ...(b.tool.phase === 'end' && b.tool.status === 'unknown' && {phase:'end'}),
+  argumentsState: allowed ? b.tool.arguments_state : 'restricted',
+  arguments: allowed && b.tool.arguments_state === 'available' ? b.tool.arguments : undefined,
+  output: allowed && b.availability === 'available' ? b.tool.output : undefined,
+  availability: allowed ? b.availability : 'restricted',
+  restricted: !allowed || b.availability === 'restricted',
+  ...(allowed && b.availability === 'available' && Number.isSafeInteger(b.tool.exit_code) && {exitCode:b.tool.exit_code}),
+  ...(b.order != null && {order:b.order}),
   durationMs: b.tool.duration_ms, truncated: b.truncated,
 });
 
@@ -72,25 +86,56 @@ function restrictedUserTail(parts) {
 }
 
 function mergeTool(prior, next) {
-  const terminal = ['completed','failed','error','cancelled'].includes(prior.status);
-  if (terminal && !['completed','failed','error','cancelled'].includes(next.status)) {
+  // Visibility is independent of execution state, including late restrictions.
+  if (next.argumentsState === 'restricted' || prior.argumentsState === 'restricted') {
+    prior.arguments = next.arguments = undefined;
+    prior.argumentsState = next.argumentsState = 'restricted';
+  }
+  if (next.restricted || prior.restricted) {
+    prior.output = next.output = prior.exitCode = next.exitCode = undefined;
+    prior.availability = next.availability = 'restricted';
+    prior.restricted = next.restricted = true;
+  }
+  // A terminal with no recorded result must also stop the running indicator.
+  const ended = row => row.phase === 'end' || ['completed','failed','error','cancelled'].includes(row.status);
+  const terminal = ended(prior);
+  if (terminal && !ended(next)) {
     if (!prior.arguments && next.arguments) {
       prior.arguments = next.arguments;
       prior.argumentsState = next.argumentsState;
     }
     if (prior.name === 'tool' && next.name) prior.name = next.name;
+    if (!prior.parentCallId && next.parentCallId) {
+      prior.parentCallId = next.parentCallId;
+      prior.rootCallId = next.rootCallId;
+    }
     return;
   }
   if (!next.name || next.name === 'tool') next.name = prior.name;
-  if (terminal && next.output == null) next.output = prior.output;
-  if (next.arguments == null && prior.arguments != null) {
+  if (terminal && next.output == null && next.availability === 'available') next.output = prior.output;
+  if (next.arguments == null && prior.arguments != null &&
+      next.argumentsState !== 'restricted') {
     next.arguments = prior.arguments;
     next.argumentsState = prior.argumentsState;
   }
   Object.assign(prior, next);
 }
 
-export function renderHistoryRecords(records) {
+// An idle catalog or a completed tool does not prove the turn has ended.
+// Only reuse the matching local view while it is at least as new as the catalog.
+export function catalogTurnOutcome(entry, item) {
+  if (!entry || entry.running || entry.writes || item.state !== 'idle' ||
+      entry.state?.controls?.active_attempt_id || entry.state?.queue?.items?.length ||
+      item.pending_interactions_summary?.count > 0) return;
+  const last = entry.historyWindow?.records.at(-1);
+  const p = last?.payload;
+  if (last?.kind !== 'turn.changed' || !p?.turn_id || (last.turn_id && last.turn_id !== p.turn_id) ||
+      !['completed','failed','interrupted','unknown'].includes(p.status)) return;
+  if (Number(item.updated_at) > Math.max(Number(last.occurred_at) || 0, entry.lastActivity || 0)) return;
+  return p.status;
+}
+
+export function renderHistoryRecords(records, allowed = true) {
   const rows = [];
   const toolsByCall = new Map();
   const messages = new Set();
@@ -115,23 +160,38 @@ export function renderHistoryRecords(records) {
         if (messages.has(key)) continue;
         messages.add(key);
       }
-      const blocks = [], media = [], toolCalls = [], textParts = [], reasoningParts = [];
+      const blocks = [], media = [], toolCalls = [], inline = [], textParts = [], reasoningParts = [];
       for (const part of p.blocks || []) {
         if (part.tool) {
-          const row = toolRow(part);
+          const row = toolRow(part, allowed);
           const previous = toolsByCall.get(row.callId);
-          if (previous) mergeTool(previous, row);
-          else {
-            toolsByCall.set(row.callId, row);
-            toolCalls.push(row.callId);
-            blocks.push({ kind: 'tool', callId: row.callId });
+          // An embedded tool reference owns position, even when a separate
+          // execution event already supplied the arguments on this page.
+          toolCalls.push(row.callId);
+          blocks.push({kind:'tool', callId:row.callId});
+          const reference = part.kind === 'tool_call' && part.tool.name === 'tool' &&
+            part.tool.status === 'proposed' && part.tool.phase === 'start' && part.tool.arguments_state !== 'available';
+          if (allowed && reference && !previous) {
+            row.argumentsState = row.availability = 'not_recorded';
+            row.restricted = false;
           }
+          if (!previous) {
+            toolsByCall.set(row.callId, row);
+            inline.push(row);
+          } else if (!reference) mergeTool(previous, row);
         } else if (['image', 'file'].includes(part.kind)) {
           media.push({ type: part.kind, resourceId: part.resource_id, availability: part.availability });
         } else {
-          const text = (part.truncated ? '[部分内容已截断] ' : '') + (part.text ?? '[内容受限]');
-          (part.kind === 'reasoning' ? reasoningParts : textParts).push(text);
-          blocks.push({ kind: part.kind, text });
+          const available = (part.availability == null || part.availability === 'available') && typeof part.text === 'string';
+          const text = available ? (part.truncated ? '[部分内容已截断] ' : '') + part.text : '[内容受限]';
+          if (part.kind === 'reasoning') {
+            if (available) reasoningParts.push(text);
+            blocks.push({kind:part.kind, text, blockId:part.block_id,
+              availability:available ? 'available' : part.availability === 'not_recorded' ? 'not_recorded' : 'restricted'});
+          } else {
+            textParts.push(text);
+            blocks.push({kind:part.kind, text});
+          }
         }
       }
       const usage = Array.isArray(p.usage_ids)
@@ -146,8 +206,8 @@ export function renderHistoryRecords(records) {
         revision: String(p.revision ?? '1'),
         text: textParts.join(''),
         reasoning: reasoningParts.join('\n'),
-        reasoningState: !reasoningParts.length ? 'not_recorded' :
-          p.blocks.some(part => part?.kind === 'reasoning' && typeof part.text !== 'string') ? 'restricted' : 'available',
+        reasoningState: reasoningParts.length ? 'available' :
+          blocks.some(part => part.kind === 'reasoning' && part.availability === 'restricted') ? 'restricted' : 'not_recorded',
         toolCalls,
         blocks: p.role === 'assistant' && blocks.length ? blocks : undefined,
         clientMessageId: p.role === 'user' ? p.client_message_id : undefined,
@@ -157,9 +217,9 @@ export function renderHistoryRecords(records) {
         finish: typeof p.finish === 'string' ? p.finish : undefined,
         usage,
       });
-      for (const id of toolCalls) rows.push(Object.assign(toolsByCall.get(id), { cursor }));
+      for (const row of inline) rows.push(Object.assign(row, {cursor}));
     } else if (['tool.changed','tool.result','tool.execution'].includes(rec.kind) && p.tool) {
-      const row = toolRow(p);
+      const row = toolRow(p, allowed);
       const prior = toolsByCall.get(row.callId);
       if (prior) {
         mergeTool(prior, row);
@@ -210,12 +270,22 @@ export class SessionHub {
   #reserved = 0;
   #titleRevision = 0;
   #refreshHosts = new Set();
+  #projections = new WeakMap();
   sessions = new Map();
   clients = new Map();
   manifests = new Map();
   constructor({call, runShared = handle => handle(), attachments, refs = {}, state = {}, getTargets, labels = {},
     activity = sessionActivity()}) {
     Object.assign(this, {call, runShared, attachments, refs, state, getTargets, labels, activity});
+  }
+
+  enableCompletionNotifications() {
+    this.completions ??= createTurnCompletion({hub:this, notify:() => {
+      const event = {id:randomUUID()};
+      for (const client of this.clients.values()) {
+        if (client.res) this.event(client, 'turn.completed', event);
+      }
+    }});
   }
 
   invalidateHost(hostRef) { this.#refreshHosts.add(hostRef); }
@@ -239,24 +309,48 @@ export class SessionHub {
     this.#refreshHosts.delete(hostRef);
   }
 
+  exitImpact(connected = false) {
+    let activeTasks = 0, pending = 0;
+    for (const e of this.sessions.values()) {
+      if (e.mode === 'read' || e.state?.occupancy === 'external_active') continue;
+      if (e.running || e.writes || e.state?.controls?.active_attempt_id) activeTasks++;
+      pending += e.pending?.length ?? 0;
+      pending += e.state?.queue?.items?.length ?? 0;
+    }
+    return {activeTasks, pending, onlineDevices:connected ? 1 : 0};
+  }
+
   statusPayload() {
     const local = this.localStatus();
     return this.combineStatus?.(local) ?? local;
   }
 
   localStatus() {
+    // Process ownership, private launch data and raw verification responses
+    // never enter the status, event stream or device inventory.
+    const {instance, ready, gateway, connections, model, lan} = this.state;
+    const revision = gateway?.protocol_revision === 4 ? 4 : 3;
     const hosts = {};
+    const targets = this.getTargets?.() ?? {};
     for (const [host, hostRef] of Object.entries(this.refs)) {
       const manifest = this.manifests.get(hostRef);
-      const row = this.state[host];
-      hosts[host] = {host, hostRef, label: this.labels[host]?.label ?? host,
-        nativeUrl: this.labels[host]?.nativeUrl, workspaceId: this.getTargets()[host],
-        version: manifest?.native_version, status: row.status, connected: row.status === 'connected' && !!manifest,
-        credentials: row.credentials, proof: row.proof};
+      const row = this.state[host] ?? {};
+      const proof = row.proof?.verified === true ? {verified:true}
+        : row.proof?.error ? {error:'verification_failed'} : undefined;
+      hosts[host] = {host, hostRef, label:this.labels[host]?.label ?? host,
+        workspaceId:targets[host], version:manifest?.native_version,
+        status:row.status, connected:row.status === 'connected' && !!manifest,
+        credentials:typeof row.credentials === 'boolean' ? row.credentials : null, proof};
     }
-    return {...this.state, agents:hosts, hosts, environment:'本机 · ' + process.platform,
-      failures:this.failures ?? [], method:'host_exchange', revision:3,
-      capability:'host_session_v1_r3'};
+    return {
+      instance, ready:ready === true, model:typeof model === 'string' ? model : undefined,
+      gateway:gateway && {state:gateway.state,protocol_revision:gateway.protocol_revision,error:gateway.error,
+        ...(gateway.retryable && {retryable:true})},
+      connections, lan:lan?.error ? {error:lan.error} : undefined,
+      agents:hosts, hosts, environment:'本机 · ' + process.platform,
+      failures:(this.failures ?? []).map(({host_ref,code})=>({host_ref,code})),
+      method:'host_exchange', revision, capability:'host_session_v1_r' + revision,
+    };
   }
 
   #updateBindings(hostRef, workspaceId, nativeHandle, title, persisted = false, revision = ++this.#titleRevision) {
@@ -326,6 +420,7 @@ export class SessionHub {
             title:e?.title ?? title, forkedFrom:item.forked_from ?? null, mode:item.read_only ? 'read' : 'continue', occupancy:item.occupancy,
             boundKey:e?.key, sessionId:e?.target.session_id, running:item.state === 'busy',
             catalogState:item.state, awaiting:pending.count > 0, pendingCount:pending.count,
+            turnOutcome:catalogTurnOutcome(e,item),
             lastActivity:this.activity.latest(hostRef,item.workspace_id,item.native_handle,item.updated_at)});
         }
       } catch (err) { hosts[host] = {state:'error', code:err.code}; }
@@ -393,7 +488,10 @@ export class SessionHub {
       if (!known && retired && retired.key === key) this.sessions.set(key, retired);
       // A replayed receipt may predate a newer catalog title on this binding.
       entry = retry ? this.requireSession(key) : this.register(target, data.result);
-      if (!known) retired = undefined;
+      if (!known) {
+        if (retired) this.completions?.forget(retired);
+        retired = undefined;
+      }
     } finally {
       if (retired && !this.sessions.has(retired.key)) this.sessions.set(retired.key, retired);
     }
@@ -471,7 +569,7 @@ export class SessionHub {
   }
   restore(key) { return this.requireSession(key); }
 
-  async readSnapshot(key, clientId) {
+  async readSnapshot(key, clientId, tag) {
     const e = this.requireSession(key);
     const client = this.clients.get(clientId);
     // Only a subscriber consuming its own live notification may use the
@@ -479,7 +577,25 @@ export class SessionHub {
     if (client?.key === key && client.frame && e.running && e.live?.active) {
       client.frame = false;
     } else await this.syncSession(e);
-    return this.snapshot(e);
+    const snapshot = this.snapshot(e);
+    // Local subscribers can compare the immutable history projection itself.
+    // A LAN observer separately tags its grant-filtered rows after translation.
+    if (client?.res && client.key === key && this.clients.get(clientId) === client &&
+        this.sessions.get(key) === e) {
+      if (this.#projections.get(e.historyWindow)?.rows !== snapshot.rows) {
+        client.window = null;
+      } else {
+        if (client.window?.rows.deref() !== snapshot.rows)
+          client.window = {rows:new WeakRef(snapshot.rows),tag:randomUUID()};
+        snapshot.rowsScope = 'local';
+        snapshot.rowsTag = client.window.tag;
+        if (tag === client.window.tag) {
+          delete snapshot.rows;
+          snapshot.rowsUnchanged = true;
+        }
+      }
+    }
+    return snapshot;
   }
 
   async syncSession(e) {
@@ -500,6 +616,17 @@ export class SessionHub {
     e.claim = null;
     e.followPending = false;
     e.pendingRequest = null;
+  }
+
+  #resetDirectories(e) {
+    this.completions?.forget(e);
+    // A grant or history view can change while a read or selection is in
+    // flight, even if the replacement has the same head and model IDs.
+    e.directoryEpoch = (e.directoryEpoch ?? 0) + 1;
+    e.modelCheck = e.intent = null;
+    e.presets = e.presetRead = undefined;
+    e.changes?.clear();
+    this.#forgetPending(e);
   }
 
   async #readPending(e, follow = false) {
@@ -524,26 +651,93 @@ export class SessionHub {
     }
   }
 
+  #invalidateView(e) {
+    this.#projections.delete(e.historyWindow);
+    e.historyWindow = {records:[],cut:'0'};
+    e.live = e.liveRead = null;
+    this.#resetDirectories(e);
+    e.generation = (e.generation ?? 0) + 1;
+    for (const client of this.clients.values()) if (client.key === e.key) {
+      client.frame = false;
+      client.window = null;
+    }
+  }
+
+  #denyRead(e, error) {
+    if (error.code !== 'grant_denied' && error.code !== 'stale_binding') return;
+    if (this.sessions.get(e.key) !== e) return;
+    this.#invalidateView(e);
+    // Also retire controls, plan, model and queued text. A new grant may
+    // reuse the same binding ID, but must never reuse this entry.
+    this.sessions.delete(e.key);
+    e.controller?.abort();
+    e.state = null;
+    e.running = false;
+    this.hint(e);
+  }
+
   async read(e) {
-    const state = await this.call('state.read', e.target);
+    const mode = e.mode;
+    let epoch = e.directoryEpoch;
+    const current = () => e.directoryEpoch === epoch && mode === e.mode;
+    const read = async (...args) => {
+      if (!current()) fail('stale_revision');
+      try {
+        const data = await this.call(...args);
+        if (!current()) fail('stale_revision');
+        return data;
+      } catch (error) {
+        if (!current()) fail('stale_revision');
+        this.#denyRead(e,error);
+        throw error;
+      }
+    };
+    const state = await read('state.read', e.target);
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
-    if (e.state && e.state.profile_epoch !== state.profile_epoch) this.#refreshHosts.add(e.hostRef);
+    if (e.state && e.state.profile_epoch !== state.profile_epoch) {
+      this.#refreshHosts.add(e.hostRef);
+      // An empty sync delta cannot revoke the previous page. Drop it before
+      // awaiting the new grant's read, including when that read fails.
+      this.#invalidateView(e);
+      epoch = e.directoryEpoch;
+    }
     const canList = features.has('permission.list') && state.permissions && e.mode !== 'read';
-    const historyWindow = await readHistoryWindow({...e, features}, this.call);
-    if (historyWindow.resync_required) fail('stale_cursor');
-    if (Buffer.byteLength(JSON.stringify(historyWindow.records)) > 524288) fail('payload_too_large');
+    // A resync can replace only the replay cursor. Defer user choices until
+    // the same view, grant and head are confirmed. Never restore old data.
+    let deferred;
+    const historyWindow = await readHistoryWindow({...e, features}, read, reason => {
+      if (!current()) fail('stale_revision');
+      const view = e.historyWindow?.view_id, intent = e.intent;
+      this.#invalidateView(e);
+      epoch = e.directoryEpoch;
+      if (reason === 'resync' && view && intent)
+        deferred = {view, intent, epoch:e.directoryEpoch, mode:e.mode};
+    });
+    if (!current()) fail('stale_revision');
+    if (historyWindow.resync_required) {
+      this.#invalidateView(e);
+      fail('stale_cursor');
+    }
     const canStream = running && features.has('live.baseline');
     const changedAttempt = state.controls.active_attempt_id !== e.state?.controls?.active_attempt_id ||
       state.controls.turn_id !== e.state?.controls?.turn_id || state.profile_epoch !== e.state?.profile_epoch;
     // Read-only observers may have no attempt IDs. In that case never carry
     // uncommitted output across a state change without a new baseline.
-    if (!canStream || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
+    const viewChanged = e.historyWindow != null && historyWindow.view_id !== e.historyWindow.view_id;
+    if (viewChanged && e.historyWindow.view_id != null) this.#resetDirectories(e);
+    if (!canStream || viewChanged || changedAttempt || (!state.controls.active_attempt_id && state.revision !== e.state?.revision))
       e.live = e.liveRead = null;
+    if (deferred && !e.intent && deferred.mode === e.mode && deferred.epoch === e.directoryEpoch &&
+        deferred.view === historyWindow.view_id && deferred.intent.head === state.head &&
+        deferred.intent.epoch === state.profile_epoch) e.intent = deferred.intent;
     if (e.intent && (state.head !== e.intent.head || state.profile_epoch !== e.intent.epoch)) {
       e.notice = '会话已推进，待应用设置已结束，请核对实际设置';
       e.intent = null;
+    } else if (supersededModel(e.state?.model, state.model, e.intent?.settings.model)) {
+      const {model,effort,...settings} = e.intent.settings;
+      e.intent = Object.keys(settings).length ? {...e.intent,settings} : null;
     }
     if ((!e.claiming && (!state.pending_interactions_summary.count || !state.controls.can_respond)) ||
         changedAttempt) {
@@ -556,7 +750,7 @@ export class SessionHub {
     const imageInputDisabled = Boolean(state.capabilities.content?.includes('image') &&
       (state.model?.image_input === false || profileExcludesImages));
     const content = imageInputDisabled ? state.capabilities.content.filter(type => type !== 'image') : state.capabilities.content;
-    if (!canList || e.state?.permissions?.revision !== state.permissions.revision ||
+    if (!canList || viewChanged || e.state?.permissions?.revision !== state.permissions.revision ||
         e.state?.profile_epoch !== state.profile_epoch) {
       e.presets = e.presetRead = undefined;
       e.presetRetryAt = 0;
@@ -566,6 +760,7 @@ export class SessionHub {
     Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
+    this.completions?.observe(e);
     // Committed history and the receipt are usable before transient output.
     if (canStream && !e.live && !e.liveRead) void this.#loadLive(e).catch(() => {});
     // The effective setting comes from state.read. Fetch selectable options
@@ -579,18 +774,52 @@ export class SessionHub {
 
   async historyOlder(key, {before, through}) {
     const e = this.requireSession(key);
-    const {view_id} = e.historyWindow ?? fail('session_busy');
-    const page = await this.call('history.page', e.target, {before, through, view_id, limit:50});
-    if (page.view_id !== view_id || view_id !== e.historyWindow.view_id) fail('stale_cursor');
-    return {rows:renderHistoryRecords(page.records), cut:page.cut, hasMore:page.has_more, next:page.next};
+    const view_id = e.historyWindow?.view_id ?? fail('session_busy');
+    const epoch = e.state?.profile_epoch;
+    const {mode, directoryEpoch} = e;
+    const current = () => this.sessions.get(key) === e && view_id === e.historyWindow?.view_id &&
+      epoch === e.state?.profile_epoch && directoryEpoch === e.directoryEpoch && mode === e.mode;
+    let page;
+    try { page = await historyPage(this.call, e.target, {before, through, view_id}); }
+    catch (error) {
+      if (!current()) fail('stale_cursor');
+      this.#denyRead(e,error);
+      throw error;
+    }
+    if (!current()) fail('stale_cursor');
+    if (page.resync_required || page.view_id !== view_id) {
+      this.#invalidateView(e);
+      this.hint(e);
+      fail('stale_cursor');
+    }
+    return {rows:renderHistoryRecords(page.records, e.mode === 'continue'), cut:page.cut, hasMore:page.has_more, next:page.next};
+  }
+
+  // history-window replaces a page on any committed edit. Its object
+  // identity, not the cursor, fences this one-page streaming projection.
+  // A closed subscription, different grant or oversized page never hits.
+  #rows(e) {
+    const page = e.historyWindow, epoch = e.state.profile_epoch;
+    const active = e.live?.active && e.controller && !e.controller.signal.aborted;
+    const previous = this.#projections.get(page);
+    if (active && previous && previous.key === e.key && previous.mode === e.mode &&
+        previous.epoch === epoch && previous.view === page.view_id) return previous.rows;
+    this.#projections.delete(page);
+    const rows = renderHistoryRecords(page.records,e.mode === 'continue');
+    if (active && Buffer.byteLength(JSON.stringify(rows)) <= 256 * 1024) {
+      this.#projections.set(page,{key:e.key,mode:e.mode,epoch,view:page.view_id,rows});
+    }
+    return rows;
   }
 
   snapshot(e) {
     const s = requireState(e), m = s.capabilities, ops = m.operations, c = s.controls;
     const q = s.queue, candidateKinds = ops['input.candidates']?.enabled ? ops['input.candidates'].kinds : [];
     const h = e.historyWindow, blocks = e.live?.blocks ?? [];
-    const rows = renderHistoryRecords(h.records);
-    if (e.live?.truncated) rows.push({kind:'gap', code:'window_limit', cursor:h.cut});
+    const allowed = e.mode === 'continue';
+    const history = this.#rows(e);
+    const rows = e.live?.truncated
+      ? [...history,{kind:'gap', code:'window_limit', cursor:h.cut}] : history;
     return {
       key:e.key, host:e.host, hostRef:e.hostRef, workspaceId:e.workspaceId, nativeHandle:e.nativeHandle,
       sessionId:e.target.session_id, bindingId:e.key, title:e.title, mode:e.mode, persisted:e.persisted,
@@ -613,7 +842,7 @@ export class SessionHub {
       ...(e.intent && {pendingSettings:structuredClone(e.intent.settings)}),
       notice:e.intent ? '待下次发送生效' : e.notice, commands:[], telemetry:{recent:[]},
       rows, cut:h.cut, next:h.next, hasMore:h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
-      drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(toolRow),
+      drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(b => toolRow(b, allowed)),
     };
   }
 
@@ -626,7 +855,14 @@ export class SessionHub {
   }
 
   async write(e, op, body, id, match = {}) {
-    const {head, profile_epoch:epoch} = requireState(e);
+    e.writes = (e.writes ?? 0) + 1;
+    try { return await this.#commit(e, op, body, id, match); }
+    finally { e.writes--; }
+  }
+
+  async #commit(e, op, body, id, match) {
+    const {head, profile_epoch:epoch, model} = requireState(e);
+    const directoryEpoch = e.directoryEpoch;
     if (!e.features.has(op) || e.mode === 'read') fail('unsupported_capability');
     const requestId = id || randomUUID();
     const result = await this.call(op, e.target, body, requestId, {profile_epoch:epoch, ...match});
@@ -640,7 +876,8 @@ export class SessionHub {
       e.pending = [];
     }
     if (result.receipt?.state === 'accepted' && op.endsWith('.select') &&
-        e.state.head === head && e.state.profile_epoch === epoch) {
+        e.directoryEpoch === directoryEpoch && e.state.head === head && e.state.profile_epoch === epoch &&
+        !supersededModel(model, e.state.model, body.provider_id ? body : null)) {
       // Some hosts apply the selected settings together on the next turn.
       // Preserve their observed state and track only acknowledged choices.
       e.intent = {head, epoch, settings:pendingSettings(e.intent?.settings, op, body)};
@@ -730,11 +967,20 @@ export class SessionHub {
     return this.write(e, 'interaction.respond', {interaction_id:interactionId, revision, answer,
       ...(e.claim && {claim_id:e.claim})}, requestId, {interaction_revision:revision});
   }
-  async inputCandidates(key, {kind, query}) {
+  async inputCandidates(key, {kind, query, page}) {
     const e = this.requireSession(key);
-    const f = requireState(e).capabilities.operations['input.candidates'];
-    if (!f.enabled || !f.kinds.includes(kind)) return {supported:false, candidates:[]};
-    return {supported:true, candidates:(await this.call('input.candidates', e.target, {kind, query})).items};
+    const {directoryEpoch, mode} = e;
+    const available = () => {
+      const f = requireState(e).capabilities.operations['input.candidates'];
+      return f?.enabled && f.kinds.includes(kind);
+    };
+    if (!available()) return {supported:false, candidates:[]};
+    const result = await this.call('input.candidates', e.target, {kind, query, ...(page && {page})});
+    if (this.sessions.get(key) !== e || !available()) fail('stale_binding');
+    if (directoryEpoch !== e.directoryEpoch || mode !== e.mode) fail('stale_revision');
+    if (result.has_more && (!result.next || result.next === page)) fail('stale_cursor');
+    return {supported:true, candidates:result.items,
+      ...(result.has_more && {hasMore:true, next:result.next})};
   }
   invokeCommand(key, {commandId, arguments:args = '', requestId}) {
     const e = this.requireSession(key);
@@ -750,8 +996,12 @@ export class SessionHub {
       if ((turn_id && base.turn_id !== turn_id) ||
           (active_attempt_id && base.attempt_id !== active_attempt_id)) return;
       e.live = base;
+      e.generation++;
       if (e.features.has('live.pull')) e.wake?.abort();
       this.hint(e);
+    } catch (error) {
+      if (e.liveRead === request) this.#denyRead(e,error);
+      throw error;
     } finally {
       if (e.liveRead === request) e.liveRead = null;
     }
@@ -815,7 +1065,7 @@ export class SessionHub {
     });
   }
 
-  async reasoningCatalog(e) {
+  async #reasoningCatalog(e, checkCurrent) {
     const state = requireState(e), active = state.model;
     const pending = e.intent?.settings;
     const model = pending?.model ?? active;
@@ -824,6 +1074,7 @@ export class SessionHub {
     let page;
     do {
       const data = await this.call('model.list', e.target, {provider_id:model.provider_id, ...(page && {page})});
+      checkCurrent();
       const selected = data.models.find(item => sameModel(item, model));
       if (selected) {
         this.#observeModelRevision(e,state);
@@ -842,6 +1093,13 @@ export class SessionHub {
 
   async directory(key, op, body = {}) {
     const e = this.requireSession(key), s = requireState(e);
+    const {directoryEpoch, mode, intent} = e;
+    const checkCurrent = () => {
+      if (this.sessions.get(key) !== e || mode !== e.mode || directoryEpoch !== e.directoryEpoch ||
+          s.profile_epoch !== e.state?.profile_epoch) fail('stale_revision');
+      if ((op === 'reasoning' || op === 'models') &&
+          (intent !== e.intent || (s !== e.state && !sameModelState(e.state,s)))) fail('stale_revision');
+    };
     if (op === 'pending') {
       if (s.capabilities.claim_mode === 'explicit' && s.pending_interactions_summary.claimable) {
         if (e.claiming) fail('session_busy');
@@ -880,6 +1138,7 @@ export class SessionHub {
       const turn_id = String(body.seq);
       if (body.action === 'summary') {
         const data = await this.call('changes.summary', e.target, {turn_id});
+        checkCurrent();
         if (e.changes.size >= 8) e.changes.delete(e.changes.keys().next().value);
         e.changes.set(turn_id, data);
         return {result:{value:{...data, data}}};
@@ -888,13 +1147,18 @@ export class SessionHub {
       const file_id = summary?.files[body.index]?.file_id;
       if (!file_id) fail('invalid_request');
       const data = await this.call('changes.diff', e.target, {turn_id, file_id, change_id:summary.change_id});
+      checkCurrent();
+      if (e.changes.get(turn_id)?.change_id !== summary.change_id) fail('stale_revision');
       return {result:{value:{...data, data}}};
     }
     if (body.action !== undefined && !['catalog', 'list', 'select'].includes(body.action)) fail('invalid_request');
     if (op === 'modes') {
       if (!e.features.has('mode.list')) fail('unsupported_capability');
       if (body.action !== 'select') {
-        return {result:await this.call('mode.list', e.target, body.page ? {page:body.page} : {})};
+        const result = await this.call('mode.list', e.target, body.page ? {page:body.page} : {});
+        checkCurrent();
+        if (s.mode?.revision !== e.state.mode?.revision) fail('stale_revision');
+        return {result};
       }
       if (e.running) fail('session_busy');
       if (!s.mode || !e.features.has('mode.select')) fail('unsupported_capability');
@@ -925,26 +1189,31 @@ export class SessionHub {
         input = {provider_id, model_id};
         if (name === 'reasoning') {
           if (!validId(body.effort)) fail('invalid_request');
-          input[s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
+          if (!sameModel(e.intent?.settings?.model ?? s.model, input)) fail('stale_revision');
+          // Pi accepts a thinking level even before the first level is set.
+          input[e.host === 'pi' || s.model.thinking_level != null ? 'thinking_level' : 'reasoning_effort'] = body.effort;
         }
         const check = e.modelCheck;
         if (check?.state.model.revision === entity_revision && sameModelState(s,check.state)) {
           const checked = await check.revision;
-          if (this.sessions.get(key) !== e || !sameModelState(e.state,s) ||
-              ![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
+          checkCurrent();
+          if (![entity_revision,checked].includes(e.state.model.revision)) fail('stale_revision');
           entity_revision = checked ?? entity_revision;
         }
       }
       return this.write(e, name+'.select', {scope,...input}, body.requestId, {entity_revision});
     }
-    if (op === 'reasoning') return {result:await this.reasoningCatalog(e)};
+    if (op === 'reasoning') return {result:await this.#reasoningCatalog(e, checkCurrent)};
     if (op === 'models') {
       const data = await this.call('model.list', e.target, body.page ? {page:body.page} : {});
+      checkCurrent();
       if (!body.page) this.#observeModelRevision(e,s);
       return {result:{...data, models:data.models.map(m =>
         ({...m, name:m.label, provider:m.provider_id, selectable:m.available}))}};
     }
     const data = await this.#loadPresets(e);
+    checkCurrent();
+    if (s.permissions?.revision !== e.state.permissions?.revision) fail('stale_revision');
     return {result:{value:permissionView(data.current, data.items)}};
   }
 
@@ -970,7 +1239,26 @@ export class SessionHub {
       return;
     }
     const res = client.res;
-    if (!res.writableEnded && !res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n')) res.destroy();
+    if (res.writableEnded || res.destroyed) return;
+    // write(false) means the bytes were accepted. A catalog-sized hello
+    // often crosses the high-water mark. Retain only the latest invalidation
+    // of each type for this client's single active subscription until drain.
+    if (client.deferred && name !== 'service.stopping') {
+      // Independent turn ends have separate identities. Bound any backlog
+      // without displacing the latest catalog or session invalidation.
+      if (name === 'turn.completed' && client.deferred.size >= 128) return;
+      const key = name === 'turn.completed' ? data.id : name;
+      client.deferred.set(key,[name,data]);
+      return;
+    }
+    if (res.write('event: '+name+'\ndata: '+JSON.stringify(data)+'\n\n') ||
+        name === 'service.stopping') return;
+    client.deferred = new Map();
+    res.once('drain', () => {
+      const pending = client.deferred;
+      client.deferred = null;
+      for (const [type,payload] of pending.values()) this.event(client,type,payload);
+    });
   }
   broadcast(type) {
     if (type === 'status') for (const c of this.clients.values()) this.event(c, 'status.changed', this.statusPayload());
@@ -993,7 +1281,10 @@ export class SessionHub {
     const prev = client.key;
     if (!payload.visible && prev !== e.key) return;
     client.key = payload.visible ? e.key : null;
-    if (client.key !== prev) client.frame = false;
+    if (client.key !== prev) {
+      client.frame = false;
+      client.window = null;
+    }
     this.unwatch(prev);
     if (client.key && !e.controller) {
       e.controller = new AbortController();
@@ -1004,7 +1295,11 @@ export class SessionHub {
     if ([...this.clients.values()].some(c => c.key === key)) return;
     const e = this.sessions.get(key);
     e?.controller?.abort();
-    if (e) { e.controller = null; this.#forgetPending(e); }
+    if (e) {
+      this.#projections.delete(e.historyWindow);
+      e.controller = null;
+      this.#forgetPending(e);
+    }
   }
   async #waitForLive(e, signal, wait) {
     const wake = e.wake = new AbortController();
@@ -1021,6 +1316,7 @@ export class SessionHub {
   }
   async watch(e, signal) {
     let backoff = 150;
+    let nextRefresh = 0, boundary = false;
     let lastActivity = e.lastActivity;
     const signature = () => JSON.stringify([e.state?.revision,e.state?.head,e.state?.occupancy,
       e.state?.pending_interactions_summary,e.pending?.map(p=>[p.interaction_id,p.revision]),
@@ -1038,9 +1334,19 @@ export class SessionHub {
           if (base !== e.live) continue;
           e.live = mergeLive(base, page);
           if (e.live && page.frames.length) {
+            // A concurrent action can return an older draft between two
+            // durable reads. Give each delivered cut its own ordering fence.
+            e.generation++;
             this.hint(e);
-            // Do not serialize successive frames behind the history read.
-            if (!page.has_more && !e.flight) {
+            // Forward text immediately. State and durable history reads can
+            // enumerate an entire native thread, so keep them off the token
+            // clock. Reconcile block boundaries without waiting for a timer.
+            const now = performance.now();
+            boundary ||= page.frames.some(frame =>
+              frame.kind !== 'content.delta' && frame.kind !== 'usage.updated');
+            if (!page.has_more && !e.flight && (boundary || now >= nextRefresh)) {
+              boundary = false;
+              nextRefresh = now + 500;
               void this.syncSession(e).then(() => {
                 if (!signal.aborted && signature() !== before) this.hint(e);
               }).catch(() => {});
@@ -1063,8 +1369,11 @@ export class SessionHub {
           backoff = 150;
           continue;
         }
-      } catch {
-        if (!signal.aborted && base === e.live) e.live = null;
+      } catch (error) {
+        if (!signal.aborted && base === e.live) {
+          this.#denyRead(e,error);
+          e.live = null;
+        }
       }
       if (lastActivity !== e.lastActivity) {
         lastActivity = e.lastActivity;
@@ -1077,6 +1386,8 @@ export class SessionHub {
     }
   }
   close() {
+    this.completions?.close();
+    this.#projections = new WeakMap();
     for (const e of this.sessions.values()) e.controller?.abort();
     for (const c of this.clients.values()) {
       this.event(c, 'service.stopping', {});

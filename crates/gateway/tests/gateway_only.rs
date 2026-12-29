@@ -21,7 +21,16 @@ fn config(key: SecretKey, remote: EndpointId) -> GatewayConfig {
 }
 
 fn lookup() -> ApiRequest {
-    ApiRequest::HostExchange(Box::new(serde_json::from_value(json!({"revision":3,"request_id":"16727ac3-1e59-4e99-844b-000000000001","op":"host.describe","target":{},"body":{}})).unwrap()))
+    ApiRequest::HostExchange(Box::new(serde_json::from_value(json!({"revision":4,"request_id":"16727ac3-1e59-4e99-844b-000000000001","op":"host.describe","target":{},"body":{}})).unwrap()))
+}
+
+fn assert_no_runtime(response: rovewire_gateway::ApiResponse) {
+    let rovewire_gateway::ApiResponse::HostExchange(data) = response else {
+        panic!()
+    };
+    assert_eq!(data["revision"], 4);
+    assert_eq!(data["error"]["code"], "unsupported_capability");
+    assert!(data.get("projection").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -54,10 +63,13 @@ async fn gateway_only_endpoints_negotiate_and_call_both_directions_through_relay
         tokio::time::timeout(DEADLINE, b_handle.accept()),
     );
     let (dialed, accepted) = (dialed.unwrap(), accepted.unwrap().unwrap());
-    assert_eq!(dialed.capabilities(), ["host_session_v1_r3"]);
+    assert_eq!(
+        dialed.capabilities(),
+        ["host_session_v1_r3", "host_session_v1_r4"]
+    );
     let (forward, reverse) = tokio::join!(dialed.call(lookup()), accepted.call(lookup()));
-    assert_eq!(forward.unwrap_err().code, ErrorCode::UnsupportedCapability);
-    assert_eq!(reverse.unwrap_err().code, ErrorCode::UnsupportedCapability);
+    assert_no_runtime(forward.unwrap());
+    assert_no_runtime(reverse.unwrap());
     a.dispose().await.unwrap();
     b.dispose().await.unwrap();
     relay.shutdown().await.unwrap();
@@ -65,14 +77,17 @@ async fn gateway_only_endpoints_negotiate_and_call_both_directions_through_relay
 
 #[cfg(feature = "node-core")]
 async fn assert_no_visible_hosts(peer: &rovewire_gateway::Peer) {
-    assert_eq!(peer.capabilities(), ["host_session_v1_r3"]);
+    assert_eq!(
+        peer.capabilities(),
+        ["host_session_v1_r3", "host_session_v1_r4"]
+    );
     let rovewire_gateway::ApiResponse::HostExchange(reply) = peer.call(lookup()).await.unwrap()
     else {
         panic!("expected a host exchange reply");
     };
     assert_eq!(reply["result"], json!({"hosts": [], "failures": []}));
     let bind = serde_json::from_value(json!({
-        "revision":3, "request_id":"16727ac3-1e59-4e99-844b-000000000002",
+        "revision":4, "request_id":"16727ac3-1e59-4e99-844b-000000000002",
         "op":"session.bind", "target":{"host_ref":"dsh:local","workspace_id":"w"},
         "if_match":{"profile_epoch":"p"},
         "body":{"mode":"continue","native_handle":"opaque"}
@@ -86,10 +101,7 @@ async fn assert_no_visible_hosts(peer: &rovewire_gateway::Peer) {
 
 #[cfg(not(feature = "node-core"))]
 async fn assert_no_visible_hosts(peer: &rovewire_gateway::Peer) {
-    assert_eq!(
-        peer.call(lookup()).await.unwrap_err().code,
-        ErrorCode::UnsupportedCapability
-    );
+    assert_no_runtime(peer.call(lookup()).await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

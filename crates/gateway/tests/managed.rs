@@ -1,5 +1,5 @@
 #![cfg(feature = "node-core")]
-//! Owner pipe -> private fake adapter -> authenticated R3 peer. All data and
+//! Owner pipe -> private R3 fixture -> authenticated Gateway peer. All data and
 //! installation paths are synthetic. No native agent or account is required.
 use rovewire_core::exchange::Journal;
 use rovewire_gateway::{
@@ -125,19 +125,28 @@ impl Harness {
         })
     }
 
-    async fn command(&mut self, request: Value) -> Value {
+    async fn send(&mut self, request: Value) {
         let bytes = serde_json::to_vec(&request).unwrap();
         let pipe = self.owner.stdin.as_mut().unwrap();
         pipe.write_u32(bytes.len() as u32).await.unwrap();
         pipe.write_all(&bytes).await.unwrap();
         pipe.flush().await.unwrap();
+    }
+
+    async fn command(&mut self, request: Value) -> Value {
+        self.send(request).await;
         owner_frame(&mut self.owner).await
     }
 
     async fn register(&mut self, agent: &str, scenario: &str, grants: Value) -> Value {
+        self.command(self.registration(agent, scenario, grants))
+            .await
+    }
+
+    fn registration(&self, agent: &str, scenario: &str, grants: Value) -> Value {
         let dir = self.root.path();
         let exe = Path::new(env!("CARGO_BIN_EXE_fake-pi-adapter"));
-        let request = json!({
+        json!({
             "op":"host.register", "agent_id":agent, "node":exe,
             "adapter":dir.join("managed-fixture"),
             "launch":{
@@ -146,8 +155,7 @@ impl Harness {
                 "state_dir":dir.join("state"),"token_file":dir.join("state/access"),
                 "listen":{"host":"127.0.0.1","port":0},"workspaces":grants
             }
-        });
-        self.command(request).await
+        })
     }
 
     async fn exchange(
@@ -159,7 +167,7 @@ impl Harness {
         pre: Value,
     ) -> Result<Value, Value> {
         let request = Exchange {
-            revision: 3,
+            revision: self.peer.session_revision(),
             request_id: format!("16727ac3-1e59-4e99-844b-{id:012}"),
             op: op.into(),
             target: target.clone(),
@@ -222,6 +230,57 @@ fn update(agent: &str, slot: &Value, workspaces: Value) -> Value {
     request["grants_revision"] = json!(slot["grants_revision"].as_u64().unwrap() + 1);
     request["workspaces"] = workspaces;
     request
+}
+
+#[tokio::test]
+async fn owner_cancels_only_the_pending_generation_then_accepts_a_retry() {
+    let mut h = Harness::start().await;
+    let ready = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut request = h.registration("dsh", "hold-start", json!([]));
+    request["control_id"] = json!(31);
+    request["launch"]["listen"]["port"] = json!(ready.local_addr().unwrap().port());
+    h.send(request).await;
+    let (mut probe, _) = timeout(Duration::from_secs(15), ready.accept())
+        .await
+        .expect("adapter must receive its launch before cancellation")
+        .unwrap();
+
+    let cancel = |agent: &str, id: u64, ticket: u64| {
+        json!({
+            "op":"host.cancel_start","control_id":id,
+            "registration_id":ticket,"agent_id":agent
+        })
+    };
+    assert_eq!(
+        h.command(cancel("codex", 32, 31)).await["cancelling"],
+        false
+    );
+    assert_eq!(h.command(cancel("dsh", 33, 30)).await["cancelling"], false);
+    h.send(cancel("dsh", 34, 31)).await;
+    let mut replies = timeout(Duration::from_secs(8), async {
+        [
+            owner_frame(&mut h.owner).await,
+            owner_frame(&mut h.owner).await,
+        ]
+    })
+    .await
+    .expect("the initial 120 second handshake must be interrupted");
+    replies.sort_by_key(|r| r["control_id"].as_u64().unwrap());
+    assert_eq!(replies[0], json!({"control_id":31,"error":"cancelled"}));
+    assert_eq!(replies[1], json!({"control_id":34,"cancelling":true}));
+    let mut done = Vec::new();
+    timeout(Duration::from_secs(4), probe.read_to_end(&mut done))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done, b"released");
+    let status = json!({"op":"host.status","agent_id":"dsh"});
+    assert_eq!(h.command(status.clone()).await["state"], "stopped");
+    let slot = h.register("dsh", "retry", json!([])).await;
+    assert_eq!(slot["state"], "connected", "{slot}");
+    assert_eq!(h.command(cancel("dsh", 35, 31)).await["cancelling"], false);
+    assert_eq!(h.command(status).await["host_ref"], slot["host_ref"]);
+    h.close().await;
 }
 
 #[tokio::test]
@@ -613,9 +672,29 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
         .unwrap_err();
     assert_eq!(denied["code"], "grant_denied");
 
+    let full_page = h.read(7, "history.page", &writer, json!({})).await;
+    let tool = &full_page["records"][0]["payload"]["tool"];
+    assert_eq!(tool["output"], "example result");
+    let redacted = |page: Value| {
+        let item = &page["records"][0]["payload"];
+        assert_eq!(item["availability"], "restricted");
+        assert_eq!(item["tool"]["arguments_state"], "restricted");
+        assert_eq!(item["tool"]["status"], "completed");
+        assert!(item["tool"].get("arguments").is_none());
+        assert!(item["tool"].get("output").is_none());
+    };
+    redacted(h.read(8, "history.page", &reader, json!({})).await);
+    let baseline = h.read(32, "live.baseline", &writer, json!({})).await;
+    let pull = json!({"epoch":baseline["epoch"],"after":baseline["after"]});
+    assert_eq!(
+        h.read(33, "live.pull", &writer, pull.clone()).await["next"],
+        "0"
+    );
     let downgrade = update(agent, &slot, json!([h.grant(false)]));
     let narrowed = h.command(downgrade).await;
     assert_eq!(narrowed["chat_ready"], false);
+    // The populated writer page now comes from the existing journal.
+    redacted(h.read(9, "history.page", &writer, json!({})).await);
     for (id, op, mut body) in [
         (10, "state.read", json!({})),
         (20, "state.wait", json!({"after":"0","timeout_ms":1})),
@@ -652,6 +731,17 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
 
     let restored = h.command(update(agent, &narrowed, json!([writable]))).await;
     assert_eq!(restored["chat_ready"], true);
+    // The native epoch survived, but the authorization generation did not.
+    let stale = h
+        .exchange(34, "live.pull", &writer, pull.clone(), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(stale["code"], "stale_cursor");
+    assert_eq!(
+        h.read(35, "live.baseline", &writer, json!({})).await,
+        baseline
+    );
+    assert_eq!(h.read(36, "live.pull", &writer, pull).await["next"], "0");
     let state = h
         .read(
             30,
@@ -671,6 +761,104 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
     );
     let read = h.read(31, "state.read", &reader, json!({})).await;
     assert_state_kinds(&read["capabilities"], &[]);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn long_history_finishes_the_whole_cut_and_reopens_once() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "long-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let mut last = 0;
+    let mut id = 3;
+    let page = loop {
+        id += 1;
+        match h
+            .exchange(
+                id,
+                "history.page",
+                &target,
+                json!({"limit":50}),
+                Value::Null,
+            )
+            .await
+        {
+            Ok(page) => break page,
+            Err(error) => {
+                assert_eq!(error["code"], "backpressure");
+                assert_eq!(error["stage"], "observation");
+                assert_eq!(error["effect"], "none");
+                assert_eq!(error["retryable"], true);
+                let pos = error["native_code"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("history_import:")
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                assert!(pos > last && pos < 9800);
+                last = pos;
+            }
+        }
+    };
+    assert!(last > 0);
+    assert_eq!(page["cut"], "9800");
+    assert_eq!(page["records"][0]["cursor"], "9751");
+    assert_eq!(page["records"][49]["cursor"], "9800");
+    let again = h
+        .read(id + 1, "history.page", &target, json!({"limit":50}))
+        .await;
+    assert_eq!(page, again);
+    h.close().await;
+}
+
+#[tokio::test]
+async fn moving_a_checkpoint_without_new_records_cannot_request_continuation() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "stalled-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let err = h
+        .exchange(3, "history.page", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(err["code"], "backpressure");
+    assert!(err.get("native_code").is_none());
+    h.close().await;
+}
+
+#[tokio::test]
+async fn one_large_history_event_can_be_read_without_advancing_or_repeating_it() {
+    let mut h = Harness::start().await;
+    let writer = h.grant(true);
+    h.register("opencode", "large-history", json!([writer]))
+        .await;
+    let (target, _) = h.bind(1, "continue").await;
+    let refused = h
+        .exchange(3, "history.page", &target, json!({}), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "payload_too_large");
+    let page = h
+        .read(
+            4,
+            "history.page",
+            &target,
+            json!({"limit":1, "max_bytes":2097152}),
+        )
+        .await;
+    assert_eq!(page["cut"], "1");
+    assert_eq!(page["has_more"], false);
+    let blocks = page["records"][0]["payload"]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 15);
+    assert_eq!(blocks[5]["text"].as_str().unwrap().len(), 60000);
+    assert_eq!(
+        blocks[14]["tool"]["arguments"].as_str().unwrap().len(),
+        30000
+    );
     h.close().await;
 }
 
@@ -696,6 +884,14 @@ async fn a_legacy_manifest_without_modes_still_supports_session_permissions() {
         json!({"profile_epoch":profile["profile_epoch"], "entity_revision":"r1"}),
     ).await.unwrap();
     assert_eq!(global["scope_effect"], "session_and_host_default");
+    assert!(enabled(&profile, "reasoning.select"));
+    let effort = h.exchange(
+        7, "reasoning.select", &target,
+        json!({"scope":"session_and_host_default","provider_id":"fake","model_id":"group/large","reasoning_effort":"max"}),
+        json!({"profile_epoch":profile["profile_epoch"], "entity_revision":"r2"}),
+    ).await.unwrap();
+    assert_eq!(effort["current"]["reasoning_effort"], "max");
+    assert_eq!(effort["scope_effect"], "session_and_host_default");
     let state = h.read(3, "state.read", &target, json!({})).await;
     assert_state_kinds(
         &state["capabilities"],

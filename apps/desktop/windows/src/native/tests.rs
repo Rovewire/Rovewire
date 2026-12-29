@@ -128,25 +128,160 @@ impl DesktopPlatform for Harness {
     ) -> io::Result<Self::Service> {
         self.os.spawn_owned(guard, layout, id, token)
     }
-    fn open_browser(&self, url: &str) -> io::Result<()> {
-        assert_eq!(url, "http://127.0.0.1:4567/");
+    fn open_window(
+        &self,
+        _layout: &Layout,
+        _service: &mut Self::Service,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'_>> {
+        assert_ne!(launch.endpoint, launch.ticket);
         self.opens.set(self.opens.get() + 1);
-        if self.opens.get() == 1 {
-            let pid = fs::read_to_string(self.data.join("pid"))?
-                .parse::<u32>()
-                .unwrap();
-            let child = unsafe { handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid))? };
-            assert_eq!(
-                unsafe { WaitForSingleObject(child.as_raw_handle(), 0) },
-                WAIT_TIMEOUT
-            );
-            self.descendant.replace(Some(child));
-            assert!(matches!(self.acquire_instance()?, Instance::Notified));
-        } else {
-            fs::write(self.data.join("woken"), [])?;
-        }
-        Ok(())
+        let pid = fs::read_to_string(self.data.join("pid"))?
+            .parse::<u32>()
+            .unwrap();
+        let child = unsafe { handle(OpenProcess(PROCESS_SYNCHRONIZE, 0, pid))? };
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.as_raw_handle(), 0) },
+            WAIT_TIMEOUT
+        );
+        self.descendant.replace(Some(child));
+        assert!(matches!(self.acquire_instance()?, Instance::Notified));
+        Ok(Box::new(|| {
+            self.opens.set(self.opens.get() + 1);
+            fs::write(self.data.join("woken"), []).unwrap();
+        }))
     }
+}
+
+// This test host changes only the picker results. Production discovery,
+// archive verification, registration and the window use the Windows platform.
+struct StagedInputs(Windows);
+
+impl DesktopPlatform for StagedInputs {
+    type Guard = pipe::Wake;
+    type Service = pipe::Service;
+
+    fn worker() -> io::Result<Self> {
+        Ok(Self(Windows::worker()?))
+    }
+    fn user_data_dir(&self) -> io::Result<PathBuf> {
+        self.0.user_data_dir()
+    }
+    fn file_identity(&self, path: &Path) -> io::Result<FileIdentity> {
+        self.0.file_identity(path)
+    }
+    fn acquire_instance(&self) -> io::Result<Instance<Self::Guard>> {
+        self.0.acquire_instance()
+    }
+    fn spawn_owned(
+        &self,
+        guard: Self::Guard,
+        layout: &Layout,
+        id: &str,
+        token: &str,
+    ) -> io::Result<Self::Service> {
+        self.0.spawn_owned(guard, layout, id, token)
+    }
+    fn open_window(
+        &self,
+        layout: &Layout,
+        service: &mut Self::Service,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'_>> {
+        self.0.open_window(layout, service, launch)
+    }
+    fn system_paths(&self, s: &rovewire_desktop_launcher::platform::Metadata) -> Vec<PathBuf> {
+        self.0.system_paths(s)
+    }
+    fn discovery_drive_filter(&self) -> impl Fn(&Path) -> bool {
+        discovery_drives(|root| unsafe { GetDriveTypeW(root.as_ptr()) })
+    }
+    fn sha256(&self, b: &[u8]) -> io::Result<String> {
+        self.0.sha256(b)
+    }
+    fn download(&self, url: &str, sink: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+        self.0.download(url, sink)
+    }
+    fn picker(&self, method: &str) -> io::Result<Option<PathBuf>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_STAGE").unwrap()).join("inputs");
+        match method {
+            "picker.adapter" => {
+                let mut files = fs::read_dir(root)?
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|s| s == "zip") && p.is_file());
+                let file = files.next().expect("one offline archive");
+                assert!(files.next().is_none());
+                Ok(Some(file))
+            }
+            "picker.workspace" => {
+                let i = NEXT.fetch_add(1, Ordering::Relaxed);
+                if i >= 2 {
+                    return Ok(None);
+                }
+                let dir = root.join(["Workshop-A", "Workshop-B"][i]);
+                fs::create_dir(&dir)?;
+                Ok(Some(dir))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+#[test]
+#[ignore = "uses an isolated stage with a single offline archive and a dedicated test client"]
+fn staged_workbench() -> io::Result<()> {
+    staged(true)
+}
+
+// Interactive acceptance uses an isolated instance name and a disposable
+// native profile. No launch switches or profile overrides enter the binary.
+#[test]
+#[ignore = "requires an assembled ROVEWIRE_TEST_STAGE and an interactive desktop"]
+fn staged_window() -> io::Result<()> {
+    staged(false)
+}
+
+fn staged(automatic: bool) -> io::Result<()> {
+    let program = PathBuf::from(std::env::var_os("ROVEWIRE_TEST_STAGE").expect("staged app"));
+    let os = isolated()?;
+    // The signed Windows launch contract only permits host state beneath
+    // the local application directory. Never use the regular profile itself.
+    let base = os.user_data_dir()?;
+    fs::create_dir_all(&base)?;
+    if !base.symlink_metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let root = tempfile::Builder::new()
+        .prefix("staged-window-")
+        .tempdir_in(&base)?;
+    let harness = Harness {
+        os,
+        data: root.path().join("Window profile"),
+        opens: Cell::new(0),
+        descendant: RefCell::new(None),
+    };
+    let layout = Layout::resolve(&harness, &program.join("Rovewire.exe"))?;
+    // Only the profile path comes from the harness. All interactive workers,
+    // including discovery, file pickers and downloads, must use Windows.
+    let result = if automatic {
+        lifecycle::run_with_removal(&StagedInputs(harness.os), &layout, Some(cache_file))
+    } else {
+        lifecycle::run_with_removal(&harness.os, &layout, Some(cache_file))
+    };
+    let log = fs::read_to_string(harness.data.join("logs/service.log")).unwrap_or_default();
+    eprintln!("staged gateway ready: {}", log.contains("gateway ready"));
+    eprintln!("staged service stopped: {}", log.contains("stopped"));
+    eprintln!(
+        "staged workbench records: {}",
+        harness.data.join("workbench").is_dir()
+    );
+    result?;
+    assert!(log.contains("gateway ready"));
+    assert!(log.contains("stopped"));
+    Ok(())
 }
 
 #[test]
@@ -154,8 +289,8 @@ impl DesktopPlatform for Harness {
 fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     let source = std::env::var_os("ROVEWIRE_TEST_NODE").expect("node.exe path");
     let root = tempfile::tempdir()?;
-    let program = root.path().join("apps with spaces");
-    for dir in ["runtime", "resources", "web", "service"] {
+    let program = long_directory(root.path()).join("apps with spaces");
+    for dir in ["runtime", "resources", "app", "service"] {
         fs::create_dir_all(program.join(dir))?;
     }
     fs::copy(source, program.join("runtime/node.exe"))?;
@@ -163,8 +298,13 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
         program.join("service/main.mjs"),
         include_str!("fixture.mjs"),
     )?;
+    fs::write(
+        program.join("service/layout.mjs"),
+        include_str!("../../../shared/service/layout.mjs"),
+    )?;
     let exe = program.join("Rovewire.exe");
     fs::write(&exe, [])?;
+    fs::write(program.join("app/RovewireWindow.exe"), [])?;
     fs::write(program.join("runtime/rovewire-gateway.exe"), [])?;
     for mode in [
         "shutdown",
@@ -206,15 +346,25 @@ fn real_node_auth_wake_and_job_cleanup() -> io::Result<()> {
     Ok(())
 }
 
+// Each component fits an ordinary volume. The full path exceeds both
+// MAX_PATH and the former 1024-byte UTF-8 discovery limit.
+fn long_directory(root: &Path) -> PathBuf {
+    (0..6).fold(root.to_owned(), |dir, i| {
+        dir.join(format!("{}-{i}", "示例 项目".repeat(16)))
+    })
+}
+
 #[test]
 fn discovery_is_read_only_and_skips_unowned_shims() -> io::Result<()> {
     use rovewire_desktop_launcher::discovery::scan;
     let os = isolated()?;
     let tmp = tempfile::tempdir()?;
-    let shim = tmp.path().join("dsh.cmd");
+    let install = long_directory(tmp.path());
+    fs::create_dir_all(&install)?;
+    let shim = install.join("dsh.cmd");
     fs::write(&shim, "exit 1")?;
     assert!(scan(&os, Some(&shim)).is_empty());
-    let pkg = tmp.path().join("node_modules/@deepseek-ai/dsh");
+    let pkg = install.join("node_modules/@deepseek-ai/dsh");
     fs::create_dir_all(pkg.join("lib"))?;
     fs::write(pkg.join("lib/bin.js"), "throw Error()")?;
     fs::write(

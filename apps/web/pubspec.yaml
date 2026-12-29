@@ -1,0 +1,27 @@
+name: rovewire_web
+description: Self-hosted browser entry for Rovewire.
+publish_to: none
+environment:
+  sdk: '>=3.11.0 <4.0.0'
+  flutter: '>=3.44.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  rovewire_ui:
+    path: ../../packages/ui
+  web: 1.1.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - fonts/Roboto_LICENSE.txt
+    - fonts/NotoEmoji_LICENSE.txt
+  fonts:
+    - family: Roboto
+      fonts:
+        - asset: fonts/Roboto-Regular.ttf
+    - family: Noto Color Emoji
+      fonts:
+        - asset: fonts/Noto-COLRv1.ttf

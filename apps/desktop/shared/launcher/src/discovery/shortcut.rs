@@ -19,8 +19,8 @@ fn field(info: &[u8], header: usize, offset: usize, wide: bool) -> Option<String
     let data = info.get(start..)?;
     if wide {
         let mut units = Vec::new();
-        for pair in data.chunks_exact(2) {
-            let unit = u16::from_le_bytes([pair[0], pair[1]]);
+        for &pair in data.as_chunks::<2>().0 {
+            let unit = u16::from_le_bytes(pair);
             if unit == 0 {
                 return String::from_utf16(&units).ok();
             }

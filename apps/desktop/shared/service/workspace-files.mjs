@@ -9,7 +9,10 @@ const MAX_LIST = 2048;
 const MAX_SEARCH = 4096;
 const MAX_TEXT = 128 * 1024;
 const MAX_FILE = 2 * 1024 * 1024;
-const MAX_PATH = 1024;
+// Limit open ancestors independently of path length. Windows counts UTF-16
+// units. POSIX filesystem calls here use encoded bytes.
+const maxComponents = 128;
+const fitsPath = path => windows ? path.length <= 32760 : Buffer.byteLength(path) < 4096;
 const options = { bigint: true };
 const windows = process.platform === 'win32';
 const order = new Intl.Collator('zh-Hans', { numeric: true });
@@ -31,7 +34,7 @@ const assignment = /(?:^|[{,])[ \t]*["']?(?:[A-Z0-9]+_)*(?:API[_-]?KEY|ACCESS[_-
 
 function validName(name) {
   return name && !invalid.test(name) && !/[ .]$/.test(name) && !device.test(name) &&
-    Buffer.byteLength(name) <= 255 && !(windows && /~\d+(?:\.|$)/.test(name));
+    (windows ? name.length : Buffer.byteLength(name)) <= 255 && !(windows && /~\d+(?:\.|$)/.test(name));
 }
 
 function permitted(name, directory) {
@@ -57,9 +60,9 @@ function validate(input) {
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,3}(?:\.[\w-]{43})?$/.test(cursor) ||
       Number.parseInt(cursor, 10) >= MAX_LIST)) fail('invalid_request');
   if (path === '' && action === 'list') return [];
-  if (typeof path !== 'string' || Buffer.byteLength(path) > MAX_PATH) fail('invalid_request');
+  if (typeof path !== 'string' || !fitsPath(path)) fail('invalid_request');
   const parts = path.split('/');
-  if (parts.length > 32 || !parts.every(validName)) fail('invalid_request');
+  if (parts.length > maxComponents || !parts.every(validName)) fail('invalid_request');
   if (!parts.every((name, i) => permitted(name, action === 'list' || i < parts.length - 1))) fail();
   return parts;
 }
@@ -139,6 +142,11 @@ async function browse(dir, input, { check, excluded }) {
   const search = input.action === 'search';
   const query = search ? input.query.trim().normalize().toLowerCase() : '';
   const limit = search ? MAX_SEARCH : MAX_LIST;
+  const baseDepth = input.path ? input.path.split('/').length : 0;
+  // Repeated deep prefixes must not exhaust the response frame. Search
+  // has its own depth bound and never accepts a caller-supplied prefix.
+  const pageSize = search ? PAGE : Math.min(PAGE,
+    Math.floor((384 * 1024) / (Buffer.byteLength(input.path ?? '') + 1024)));
   // A WSL share can take several round trips per component. Keep every
   // identity check but allow a small number of siblings to make progress.
   const shared = windows && dir.full.startsWith('\\\\');
@@ -160,7 +168,7 @@ async function browse(dir, input, { check, excluded }) {
       const directory = item.isDirectory();
       if ((!directory && !item.isFile()) || !validName(name) || !permitted(name, directory)) continue;
       const path = prefix ? prefix + '/' + name : name;
-      if (Buffer.byteLength(path) > MAX_PATH) { partial = true; continue; }
+      if (!fitsPath(join(current.full, name)) || depth + baseDepth >= maxComponents) { partial = true; continue; }
       const match = !search || path.normalize().toLowerCase().includes(query);
       if ((!match && !directory) || excluded(join(current.full, name))) continue;
       candidates.push({ name, path, kind: directory ? 'directory' : 'file', match });
@@ -172,20 +180,20 @@ async function browse(dir, input, { check, excluded }) {
     }
     let offset = start;
     while (offset < candidates.length) {
-      if (found === PAGE || ((search || offset > start) && performance.now() >= deadline)) {
+      if (found === pageSize || ((search || offset > start) && performance.now() >= deadline)) {
         if (search) partial = true;
         else next = listCursor(current, prefix, candidates, offset);
         return;
       }
       if ((offset - start) % 32 === 0) check();
-      const batch = candidates.slice(offset, offset + Math.min(8, PAGE - found));
+      const batch = candidates.slice(offset, offset + Math.min(8, pageSize - found));
       const kinds = await Promise.all(batch.map(row => row.match ? inspect(current, row.name) : row.kind));
       offset += batch.length;
       for (const [i, kind] of kinds.entries()) {
         const row = batch[i];
         if (kind !== row.kind) continue;
         if (row.match) {
-          if (found === PAGE) { partial = true; return; }
+          if (found === pageSize) { partial = true; return; }
           output.push({ path: row.path, kind });
           found++;
         }
@@ -193,7 +201,7 @@ async function browse(dir, input, { check, excluded }) {
       }
     }
     for (let i = 0; i < children.length; i += lanes) {
-      if (depth >= 10 || found === PAGE || visited >= limit || performance.now() >= deadline) {
+      if (depth >= 10 || found === pageSize || visited >= limit || performance.now() >= deadline) {
         partial = true;
         break;
       }
@@ -339,7 +347,9 @@ export async function readWorkspaceFiles({ root, signal, verify, excludedRoots =
       !Array.isArray(excludedRoots) || excludedRoots.some(path => typeof path !== 'string' || !isAbsolute(path))) fail();
   const blocked = excludedRoots.filter(path => inside(root, path));
   const excluded = path => blocked.some(parent => inside(parent, path));
-  if (excluded(join(root, ...parts))) fail();
+  const target = join(root, ...parts);
+  if (!fitsPath(target)) fail('path_too_long');
+  if (excluded(target)) fail();
 
   function descend(dir, at) {
     // Bind the actual opened root to the grant before accessing any child.
@@ -357,6 +367,7 @@ export async function readWorkspaceFiles({ root, signal, verify, excludedRoots =
     return result;
   } catch (error) {
     // Never propagate fs error messages: they contain local absolute paths.
+    if (error.code === 'ENAMETOOLONG') fail('path_too_long');
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') fail('not_found');
     if (['cancelled', 'payload_too_large', 'stale_cursor'].includes(error.code)) fail(error.code);
     fail();

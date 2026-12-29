@@ -5,16 +5,54 @@ The intermediate ZIP is an internal input to the installer and the launcher
 tests. Keep it, the test installers and the workflow metadata out of the
 public assets. The release body carries the download link, SHA-256 and changes.
 
+Assembly and ZIP verification check the Windows file and product versions of
+both Rovewire.exe and RovewireWindow.exe against the full release version.
+After updating the adapter lock and catalog, rebuild both executables before
+packaging. A matching base version alone cannot identify the release.
+
+## Verify an official installer
+
+Windows can show **Unknown publisher**. Rovewire does not require a paid
+Windows publisher certificate. The release workflow records the exact
+installer digest and signs its build provenance using GitHub Actions.
+These checks leave Windows protection settings unchanged. An administrator
+can still restrict installation on a managed device.
+
+For a manual check, compare `Get-FileHash -Algorithm SHA256 <installer>` with
+the SHA-256 in the release notes. To verify the source as well, set
+`$installer` to the downloaded file and `$commit` to the full commit ID for
+the release tag. Run the following command with a current GitHub CLI.
+
+```powershell
+gh attestation verify $installer --repo Rovewire/Rovewire --signer-workflow Rovewire/Rovewire/.github/workflows/release.yml --source-ref refs/heads/main --source-digest $commit --deny-self-hosted-runners
+```
+
+For [offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline),
+obtain the attestation bundle, trusted roots and commit ID on a trusted
+connected computer first. Add `--bundle <bundle> --custom-trusted-root <roots>`
+to the command above. Stop if a check fails. Setup itself runs offline
+and does not invoke GitHub CLI. Only published desktop installers built by
+this workflow have this provenance. Dry runs and local packages do not.
+
 ## Build locally
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
 x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
-dumpbin, and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
+dumpbin, Flutter 3.50.2 and the GitHub CLI. Set CARGO_TARGET_DIR to a writable
 build directory outside the checkout. Use an x64 developer shell and a fresh
 local Windows directory for each output. The build uses the portable
 [Inno Setup](https://jrsoftware.org/isinfo.php) 7.1.1 compiler. Its bootstrap
 checks the download digest and Authenticode publisher. End users need no
 compiler or separate runtime. The installer itself is currently unsigned.
+
+Keep the SDK version, SDK revision and engine revision in
+`flutter-windows-x64.json` together. When upgrading Flutter, check out the
+reviewed SDK revision, verify `bin/internal/engine.version` and precache
+Windows on a clean runner. Under `bin/cache/artifacts/engine`, compare
+`windows-x64-release/flutter_windows.dll` and `windows-x64/icudtl.dat`
+with the clean Release build. Record both byte lengths and SHA-256 digests
+in the same change. Assembly and ZIP verification reject mismatched files,
+including a Profile engine accidentally copied into a Release directory.
 
 Use the executable and license in `node-windows-x64.json` for the paired version.
 For the original [Windows x64 pin](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt),
@@ -22,18 +60,31 @@ supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nod
 with its original line endings. No npm install or network access during
 staging is required. Cargo needs its locked dependencies available.
 
+Download the paired release once, before offline staging. Keep the integration
+ZIP, catalog, signed index and all Windows x64 adapter ZIPs in a new directory.
+The packager rejects missing or extra files. Store license files, checksums and
+build outputs elsewhere.
+
 ```powershell
 $env:CARGO_TARGET_DIR = 'D:\build\rust'
 $node = 'C:\Program Files\nodejs\node.exe'
 $version = (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version
-$integration = "D:\inputs\rovewire-integration-v$version.zip"
+$inputs = Join-Path 'D:\inputs' "adapters-$version"
+New-Item -ItemType Directory -Path $inputs -ErrorAction Stop | Out-Null
+$asset = "rovewire-integration-v$version.zip"
+gh release download "v$version" --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern index.json --pattern $asset --pattern "*-windows-x64-v$version.zip" --dir $inputs
+if ($LASTEXITCODE) { throw 'Could not download paired adapters' }
+$integration = Join-Path $inputs $asset
 $out = 'D:\build\payload'
 $dumpbin = (Get-Command dumpbin.exe).Source
 $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).ProviderPath
+flutter --no-version-check precache --windows
+Push-Location apps/desktop
+try { flutter --no-version-check pub get --enforce-lockfile } finally { Pop-Location }
 $packaging = './apps/desktop/windows/packaging'
 & "$packaging/compiler.ps1" -OutDir D:\build\compiler
 & "$packaging/portable.ps1" -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out -Dumpbin $dumpbin
-$zip = "$out\Rovewire-0.0.1-windows-x64.zip"
+$zip = "$out\Rovewire-windows-x64.zip"
 $build = @{
     PortableZip = $zip
     Integration = $integration
@@ -45,7 +96,8 @@ $build = @{
 & "$packaging/installer.ps1" @build -OutDir D:\build\release
 ```
 
-The packager statically links the CRT, stages the release and verifies the
+The packager builds the Flutter Windows client with a statically linked CRT,
+stages it alongside the Rust launcher, gateway and Node service, and verifies the
 actual ZIP before writing SHA256SUMS. The manifest covers every other file.
 SHA256SUMS covers the entire archive including the manifest. Preserve the
 trusted checksum separately. These digests do not authenticate the publisher.
@@ -63,7 +115,12 @@ to both build scripts, omit the production build and use the isolated
 
 Use a new test root for each run. These installers have a separate identity,
 shortcuts, user data and uninstall registration. The two synthetic earlier
-versions share the verified payload. They exercise consecutive upgrades and
+versions include distinct retired DLLs, Flutter assets and service modules.
+The installer checks temporary space before extraction and checks the destination
+again after extraction, before moving existing files. The isolated tests simulate
+both shortages during replacement and relocation without filling a disk.
+The tests check for stale files, rollback after interrupted writes and file
+locks, refusal to overwrite unknown runtime files, consecutive upgrades and
 numeric version ordering across a single-digit to double-digit build number.
 
 ```powershell
@@ -83,32 +140,32 @@ the same version offers repair, and an older version cannot replace a newer
 one. Keep the file inventory readable across releases. Test migration before
 changing the manifest layout.
 
-The checks exercise the English and Chinese upgrade screens, failed
-replacement and rollback, repair, moving the program, shortcut ownership,
-reused directories and both data choices. The production build
-always keeps data on silent uninstall. Only a separate test build can inject
-an interrupted copy or request silent data removal. The workflow also installs
+The checks cover both wizard languages, repair, shortcut ownership, reused
+directories and both data choices. They simulate insufficient space before
+extraction and before replacement, move the app into a Unicode directory with
+payload paths longer than 260 characters, then interrupt a replacement there.
+The restored files must match the original archive and the registered
+installation and shortcuts must stay intact. Only a separate test build accepts
+failure injection or silent data removal. A silent production uninstall
+always keeps user data. The workflow also installs
 and removes the exact distribution EXE on a clean GitHub-hosted Windows runner
 using `verify-release-install.ps1`. This last check uses real per-user folders.
 
 ## Launcher acceptance
 
-Use a non-elevated Windows x64 test account with Edge, no running Rovewire
-instance, empty settings and adapter registry, and free TCP 17860 and UDP
-17864. The launcher opens the default browser. The tests use the real
-per-user data directory and perform normal writes to logs and Gateway state.
-Only disposable application copies are modified or removed.
+Run on a fresh, disposable, non-elevated Windows x64 account. The check
+requires an unused application data folder and reserves TCP 17860 and UDP
+17864 for its port-conflict scenario. It creates an exit-on-close preference
+in that profile. It leaves the profile and final copy for inspection.
 
 ```powershell
 ./scripts/distribution/acceptance.ps1 -Zip $zip -Evidence D:\build\evidence
 ```
 
-The script launches from an empty working directory with an empty directory
-as PATH. The test runner itself uses Windows tooling. A separate Edge
-profile captures the diagnostics and exits before the reuse check. The
-process-cold time ends at the first verified status response. The warm time
-includes the wake process and a response from the original service. Neither
-measures page paint or a reboot with a cold filesystem cache.
+The script checks the native window, single-instance wake, service process
+ownership, absence of a workbench TCP listener, shutdown, missing gateway,
+port conflicts and recovery. Window visibility and log readiness are separate
+observations. Neither measures the first completed Flutter frame.
 
 The Gateway binary has two roles. One stdio bridge starts one server.
 The server PID must match gateway.lock. Both roles must exit with the
@@ -131,10 +188,10 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
 - `dry_run` (boolean, default `true`): when `true`, the workflow builds,
-  verifies, generates English notes and a local manifest, and uploads just
+  verifies, generates release notes and a local manifest, and uploads just
   `Rovewire-<release_version>-windows-amd64-setup.exe` as a direct artifact. It
   creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
-  only for a real production release.
+  only for a production release from the checked-out commit on `main`.
 
 ### Release environment and approval
 

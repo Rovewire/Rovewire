@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host Session R4 peer envelope delta",
+  "description": "Apply to a host_exchange request or the reply body.data, then validate the revision-3 form against the R3 contract. Operation payloads and request correlation are checked separately.",
+  "oneOf": [
+    { "$ref": "#/$defs/Request" },
+    { "$ref": "#/$defs/Data" }
+  ],
+  "$defs": {
+    "I": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^(?=.*\\S)[^\\x00-\\x1f\\x7f-\\x9f]+$" },
+    "U": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
+    "Gateway": { "enum": ["history.page", "sync.pull"] },
+    "Connector": { "enum": ["live.baseline", "live.pull"] },
+    "Read": { "oneOf": [{ "$ref": "#/$defs/Gateway" }, { "$ref": "#/$defs/Connector" }] },
+    "Bound": {
+      "type": "object",
+      "properties": {
+        "session_id": { "$ref": "#/$defs/I" },
+        "binding_id": { "$ref": "#/$defs/I" }
+      },
+      "required": ["session_id", "binding_id"],
+      "additionalProperties": false
+    },
+    "Projection": {
+      "type": "object",
+      "properties": {
+        "version": { "const": 1 },
+        "session_id": { "$ref": "#/$defs/I" },
+        "binding_id": { "$ref": "#/$defs/I" },
+        "source": { "enum": ["gateway", "connector"] }
+      },
+      "required": ["version", "session_id", "binding_id", "source"],
+      "additionalProperties": false
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "method": { "const": "host_exchange" },
+        "revision": { "const": 4 },
+        "op": { "$ref": "#/$defs/I" },
+        "request_id": { "$ref": "#/$defs/U" },
+        "target": { "type": "object" },
+        "body": { "type": "object" },
+        "if_match": { "type": "object" },
+        "requires": { "type": "array", "items": { "$ref": "#/$defs/I" }, "uniqueItems": true }
+      },
+      "required": ["method", "revision", "op", "request_id", "target", "body"],
+      "additionalProperties": false,
+      "if": { "properties": { "op": { "$ref": "#/$defs/Read" } } },
+      "then": { "properties": { "target": { "$ref": "#/$defs/Bound" } } }
+    },
+    "Data": {
+      "type": "object",
+      "properties": {
+        "revision": { "const": 4 },
+        "op": { "$ref": "#/$defs/I" },
+        "request_id": { "$ref": "#/$defs/U" },
+        "result": { "type": "object" },
+        "error": { "type": "object" },
+        "projection": { "$ref": "#/$defs/Projection" }
+      },
+      "required": ["revision", "op", "request_id"],
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["result"] }, { "required": ["error"] }],
+      "if": { "required": ["result"], "properties": { "op": { "$ref": "#/$defs/Read" } } },
+      "then": {
+        "required": ["projection"],
+        "if": { "properties": { "op": { "$ref": "#/$defs/Gateway" } } },
+        "then": { "properties": { "projection": { "properties": { "source": { "const": "gateway" } } } } },
+        "else": { "properties": { "projection": { "properties": { "source": { "const": "connector" } } } } }
+      },
+      "else": { "not": { "required": ["projection"] } }
+    }
+  }
+}

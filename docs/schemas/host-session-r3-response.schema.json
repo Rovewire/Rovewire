@@ -4573,6 +4573,12 @@
         "call_id": {
           "$ref": "#/$defs/I"
         },
+        "parent_call_id": {
+          "$ref": "#/$defs/I"
+        },
+        "root_call_id": {
+          "$ref": "#/$defs/I"
+        },
         "name": {
           "$ref": "#/$defs/S"
         },

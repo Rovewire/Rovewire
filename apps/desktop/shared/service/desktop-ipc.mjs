@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { once } from 'node:events';
+import { windowBinding } from './window-data.mjs';
 
-const protocol = 'desktop_ipc_v1';
+const protocol = 'desktop_ipc_v2';
 const limit = 1048576;
 
 async function credential() {
@@ -22,7 +23,7 @@ export async function connectDesktop(path) {
   const socket = net.connect(path);
   await once(socket, 'connect');
   const pending = new Map();
-  let serial = 0, capabilities;
+  let serial = 0, capabilities, stopId, onStop;
   const decoder = new TextDecoder('utf-8', {fatal:true});
   let buffer = Buffer.alloc(0);
   socket.on('error', () => socket.destroy());
@@ -39,6 +40,13 @@ export async function connectDesktop(path) {
         if (buffer.length < n + 4) return;
         const msg = JSON.parse(decoder.decode(buffer.subarray(4, n + 4)));
         buffer = buffer.subarray(n + 4);
+        if (msg.type === 'stop') {
+          if (!onStop || stopId || typeof msg.id !== 'string' || !/^[0-9a-f]{64}$/.test(msg.id) ||
+              Object.keys(msg).length !== 2) throw Error();
+          stopId = msg.id;
+          void onStop();
+          continue;
+        }
         const hello = msg.type === 'hello_ack';
         const id = hello ? '' : msg.id;
         const waiter = pending.get(id);
@@ -114,15 +122,16 @@ export async function connectDesktop(path) {
   return {
     socket, invoke: capabilities.includes('discovery.scan') ? invoke : undefined,
     supports:method=>capabilities.includes(method),
-    async ready(url) {
-      let response = await request('service.ready', {url});
-      if (response.type === 'error' && response.code === 'browser_open_failed')
-        response = await request('browser.open');
-      if (response.type !== 'result') throw Error('Launcher rejected readiness');
+    async ready(instance, shutdown) {
+      if (onStop || typeof shutdown !== 'function') throw Error('Invalid startup');
+      onStop = shutdown;
+      const reply = await request('service.ready', {instance,revision:3});
+      if (reply.type !== 'result') throw Error('Launcher rejected readiness');
+      return windowBinding(reply.result, instance);
     },
     async shutdown() {
       try {
-        const response = await request('service.shutdown');
+        const response = await request('service.shutdown', stopId ? {id:stopId} : {});
         if (response.type !== 'result') throw Error('Launcher rejected shutdown');
       } finally { socket.destroy(); }
     },
@@ -133,7 +142,8 @@ const failure = code => Object.assign(Error(code),{code});
 
 // The bridge handles public exchanges. Only this private pair of pipes can
 // mutate managed hosts. A lost frame invalidates the entire owner connection.
-export async function openOwner(gateway, config, cwd, env, lost, spawnChild = spawn) {
+export async function openOwner(gateway, config, cwd, env, lost, {spawnChild = spawn, startupSignal, attach} = {}) {
+  if (startupSignal?.aborted) throw failure('cancelled');
   const child = spawnChild(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
   let buffer = Buffer.alloc(0), serial = 0, ready = false, closed = false;
   const pending = new Map();
@@ -216,11 +226,21 @@ export async function openOwner(gateway, config, cwd, env, lost, spawnChild = sp
       }
     } catch { disconnected(); }
   });
-  async function exchange(command) {
+  async function exchange(command, signal) {
     if (closed) throw failure('gateway_unavailable');
+    if (signal?.aborted) throw failure('cancelled');
     const id = command ? ++serial : 0;
     const waiter = Promise.withResolvers();
     pending.set(id, waiter);
+    const abortStart = command?.op === 'host.register' && signal ? () => {
+      // Wait for the original reply. A concurrent ready must return its
+      // generation so the manager can release exactly that installation.
+      if (pending.has(id) && !closed) {
+        void exchange({op:'host.cancel_start', agent_id:command.agent_id,
+          registration_id:id}).catch(()=>{});
+      }
+    } : null;
+    if (abortStart) signal.addEventListener('abort',abortStart,{once:true});
     // The owner's own startup timeout expires first, leaving this pipe usable
     // for status and rollback. Never tear down other agents on a slow request.
     const deadline = setTimeout(() => {
@@ -240,18 +260,33 @@ export async function openOwner(gateway, config, cwd, env, lost, spawnChild = sp
       }
       return await waiter.promise;
     } finally {
+      if (abortStart) signal.removeEventListener('abort',abortStart);
       pending.delete(id);
       clearTimeout(deadline);
     }
   }
   if (!child.stdin || !child.stdout) disconnected();
+  const cancelStartup = () => stop(false);
+  startupSignal?.addEventListener('abort',cancelStartup,{once:true});
   try {
-    await exchange();
+    if (startupSignal?.aborted) throw failure('cancelled');
+    if (!Number.isSafeInteger(child.pid) || child.pid <= 0) throw failure('gateway_unavailable');
+    // Node keeps the authenticated control pipe. The data bridge may bind
+    // concurrently but must attach to this child, never an existing owner.
+    const handshake = exchange().then(() => {
+      if (closed) throw failure('gateway_unavailable');
+      ready = true;
+    });
+    // Normalize synchronous attachment failures before either task can reject.
+    const connect = async () => attach?.(child.pid);
+    await Promise.all([handshake, connect()]);
     if (closed) throw failure('gateway_unavailable');
-    ready = true;
   } catch (error) {
-    stop(false);
+    const released = stop(false);
+    if (startupSignal?.aborted || attach) await released;
     throw error;
+  } finally {
+    startupSignal?.removeEventListener('abort',cancelStartup);
   }
   return {command:exchange, close:() => stop(false)};
 }

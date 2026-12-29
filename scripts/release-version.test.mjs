@@ -63,6 +63,7 @@ test('CLI writes release_version and adapter_version to github output file', () 
     writeFileSync(out, 'existing=1\n');
     execFileSync(process.execPath, [
       fileURLToPath(new URL('./release-version.mjs', import.meta.url)),
+      '--base-version', '0.0.1',
       '--tags-file', tags, '--now', '2026-12-24T08:00:00Z', '--github-output', out,
     ], { encoding: 'utf8' });
     const text = readFileSync(out, 'utf8');
@@ -96,6 +97,7 @@ test('CLI accepts --paired-version and keeps the paired release version', () => 
     writeFileSync(tags, 'refs/tags/v0.0.1.26.1224.1\n');
     const stdout = execFileSync(process.execPath, [
       fileURLToPath(new URL('./release-version.mjs', import.meta.url)),
+      '--base-version', '0.0.1',
       '--paired-version', '0.0.1.26.1224.1', '--tags-file', tags, '--now', '2026-12-24T16:30:00Z', '--github-output', out,
     ], { encoding: 'utf8' });
     assert.equal(JSON.parse(stdout).releaseVersion, '0.0.1.26.1224.1');
@@ -105,4 +107,28 @@ test('CLI accepts --paired-version and keeps the paired release version', () => 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('CLI defaults to the configured base and preserves the pinned release across dates', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'rw-configured-version-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const json = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'));
+  const { base_version: base } = json('release.config.json');
+  const { catalog_version: version } = json('apps/desktop/shared/launcher/rules/catalog.json');
+  const lock = json('apps/desktop/shared/adapter-assets.lock.json');
+  assert.equal(version.split('.').slice(0, 3).join('.'), base);
+  assert.equal(lock.tag, 'v' + version);
+  assert.equal(lock.asset, `rovewire-integration-v${version}.zip`);
+
+  const tags = join(dir, 'tags.txt');
+  writeFileSync(tags, `refs/tags/v${base}.27.0101.4\n`);
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [
+    join(import.meta.dirname, 'release-version.mjs'), '--tags-file', tags, '--now', '2026-12-31T16:00:00Z', ...args,
+  ], { encoding: 'utf8', stdio: 'pipe' }));
+  assert.equal(run().releaseVersion, base + '.27.0101.5');
+  const paired = run('--paired-version', version);
+  assert.equal(paired.releaseVersion, version);
+  assert.equal(paired.adapterVersion, version);
+  const other = version.replace(/^\d+/, major => major === '0' ? '1' : '0');
+  assert.throws(() => run('--paired-version', other), /must start with base_version/);
 });

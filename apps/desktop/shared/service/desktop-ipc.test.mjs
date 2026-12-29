@@ -6,7 +6,7 @@ import { openOwner } from './desktop-ipc.mjs';
 const unavailable = {code:'gateway_unavailable'};
 const status = {op:'host.status',agent_id:'pi'};
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, startupSignal, attach) {
   t.mock.timers.enable({apis:['setTimeout']});
   const lost = t.mock.fn(), signals = [];
   const pipe = () => Object.assign(new EventEmitter(), {destroy:t.mock.fn()});
@@ -15,7 +15,7 @@ function fixture(t, overrides = {}) {
     stdin:Object.assign(pipe(), {end:t.mock.fn(), write:t.mock.fn()}),
     kill(signal) { signals.push(signal); return true; },
   }, overrides);
-  const opening = openOwner('gateway','config','.',{},lost,() => child);
+  const opening = openOwner('gateway','config','.',{},lost,{spawnChild:() => child,startupSignal,attach});
   function reply(value) {
     const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4);
     header.writeUInt32BE(bytes.length);
@@ -155,5 +155,113 @@ test('command errors, independent deadlines and late replies leave rollback avai
   child.emit('exit',0);
   await closing;
   assert.deepEqual(signals,[]);
+  assert.equal(lost.mock.callCount(),0);
+});
+
+test('only the in-flight registration is cancelled and a late success still supplies its fence',async t=>{
+  const {ready,child,reply}=fixture(t);
+  const owner=await ready();
+  const calls=()=>child.stdin.write.mock.calls.map(c=>JSON.parse(c.arguments[0].subarray(4)));
+  const start={op:'host.register',agent_id:'dsh'};
+  const first=new AbortController();
+  const result=assert.rejects(owner.command(start,first.signal),{code:'cancelled'});
+  first.abort();
+  first.abort();
+  assert.deepEqual(calls(),[
+    {...start,control_id:1},
+    {op:'host.cancel_start',agent_id:'dsh',registration_id:1,control_id:2},
+  ]);
+  reply({control_id:2,cancelling:true});
+  reply({control_id:1,error:'cancelled'});
+  await result;
+  await assert.rejects(owner.command(start,first.signal),{code:'cancelled'});
+  const next=new AbortController();
+  const pending=owner.command(start,next.signal);
+  next.abort();
+  const status={state:'connected',host_ref:'dsh:managed-2',generation:2};
+  reply({control_id:3,...status});
+  assert.deepEqual(await pending,status);
+  reply({control_id:4,cancelling:false});
+  const last=new AbortController();
+  const ok=owner.command(start,last.signal);
+  reply({control_id:5,...status});
+  await ok;
+  last.abort();
+  assert.equal(calls().length,5);
+  const closed=owner.close();
+  child.emit('exit',0);
+  await closed;
+});
+
+test('shutdown cancels an unready owner and waits for its exit without reporting a lost gateway',async t => {
+  const startup = new AbortController();
+  const {child,opening,signals,lost} = fixture(t,{},startup.signal);
+  const rejected = assert.rejects(opening,unavailable);
+  startup.abort();
+  assert.deepEqual(signals,['SIGTERM']);
+  child.emit('exit',1);
+  await rejected;
+  assert.equal(lost.mock.callCount(),0);
+  t.mock.timers.tick(100000);
+  assert.deepEqual(signals,['SIGTERM']);
+});
+
+test('after readiness only owner.close drains the managed channel',async t => {
+  const startup = new AbortController();
+  const {ready,signals,child,lost} = fixture(t,{},startup.signal);
+  const owner = await ready();
+  startup.abort();
+  assert.equal(child.stdin.end.mock.callCount(),0);
+  const stopped = owner.close();
+  assert.equal(child.stdin.end.mock.callCount(),1);
+  child.emit('exit',0);
+  await stopped;
+  assert.deepEqual(signals,[]);
+  assert.equal(lost.mock.callCount(),0);
+});
+
+test('the data link starts with the exact child pid before readiness and gates exposure',async t => {
+  const data = Promise.withResolvers();
+  const attach = t.mock.fn(() => data.promise);
+  const {ready,child,opening} = fixture(t,{},undefined,attach);
+  assert.deepEqual(attach.mock.calls[0].arguments,[child.pid]);
+  let published = false;
+  void opening.then(() => { published = true; });
+  ready();
+  await Promise.resolve();
+  assert.equal(published,false);
+  data.resolve();
+  const owner = await opening;
+  const drain = owner.close();
+  child.emit('exit',0);
+  await drain;
+});
+
+test('failed desktop attachment reaps only its starting owner',async t => {
+  const link = Promise.withResolvers();
+  const {child,opening,lost,signals} = fixture(t,{},undefined,() => link.promise);
+  const rejection = assert.rejects(opening,/attachment failed/);
+  const signalled = new Promise(resolve => {
+    const original = child.kill.bind(child);
+    child.kill = signal => { resolve(); return original(signal); };
+  });
+  link.reject(new Error('attachment failed'));
+  await signalled;
+  child.emit('exit',1);
+  await rejection;
+  assert.equal(lost.mock.callCount(),0);
+  assert.deepEqual(signals,['SIGTERM']);
+});
+
+test('synchronous bridge setup failure drains the pending handshake and the owner',async t => {
+  const {child,opening,lost,signals} = fixture(t,{},undefined,() => { throw Error('setup failed'); });
+  const failure = assert.rejects(opening,/setup failed/);
+  await new Promise(resolve => {
+    const original=child.kill.bind(child);
+    child.kill = signal => { resolve(); return original(signal); };
+  });
+  child.emit('exit',1);
+  await failure;
+  assert.deepEqual(signals,['SIGTERM']);
   assert.equal(lost.mock.callCount(),0);
 });

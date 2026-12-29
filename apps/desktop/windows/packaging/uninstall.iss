@@ -43,7 +43,7 @@ begin
     Check the entire tree before deleting the first item. }
   Result := not AppRunning and PlainTree(Data);
   if not Result then exit;
-  Areas := ['config', 'gateway', 'logs', 'tmp', 'home', 'launcher', 'adapters', 'hosts'];
+  Areas := ['config', 'gateway', 'logs', 'tmp', 'home', 'launcher', 'adapters', 'hosts', 'workbench'];
   for I := 0 to GetArrayLength(Areas) - 1 do begin
     Dir := AddBackslash(Data) + Areas[I];
     if DirExists(Dir) and (not PlainPath(Dir) or not DelTree(Dir, True, True, True)) then Result := False;
@@ -60,7 +60,7 @@ begin
     { A manually moved app may have left another project at the same path.
       Remove only payload files that still match our embedded inventory. }
     if ReadInventory(Dir, '{#ManifestHash}', Files, False) then
-      CleanOldFiles(Dir, Files, True)
+      CleanOldFiles(Dir, Files)
     else ReportLeftovers(Dir);
   finally
     Files.Free;

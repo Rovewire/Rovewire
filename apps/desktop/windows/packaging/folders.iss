@@ -15,7 +15,8 @@ begin
   Result := False;
   if Copy(Path, 2, 2) <> ':\' then exit;
   repeat
-    A := Attributes(Path);
+    { These Win32 calls do not inherit Inno's long path handling. }
+    A := Attributes(PathConvertNormalToSuper(Path));
     if A = $FFFFFFFF then begin
       if (DLLGetLastError <> 2) and (DLLGetLastError <> 3) then exit;
     end else if (A and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then exit;
@@ -40,7 +41,7 @@ begin
     Path := ExtractFileDir(Path);
   end;
   { OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS for a directory handle. }
-  Handle := OpenDirectory(Path, 0, 7, 0, 3, $02000000, 0);
+  Handle := OpenDirectory(PathConvertNormalToSuper(Path), 0, 7, 0, 3, $02000000, 0);
   if Handle = -1 then exit;
   try
     SetLength(Buffer, 32768);
@@ -78,8 +79,8 @@ function PlainTree(Dir: String): Boolean;
 var Entry: TFindRec;
 begin
   Result := PlainPath(Dir);
-  if not Result or not DirExists(Dir) then exit;
-  Result := FindFirst(AddBackslash(Dir) + '*', Entry);
+  if not Result or not DirExists(PathConvertNormalToSuper(Dir)) then exit;
+  Result := FindFirst(PathConvertNormalToSuper(AddBackslash(Dir) + '*'), Entry);
   if not Result then exit;
   try
     repeat
@@ -129,7 +130,7 @@ end;
 
 #ifndef TestRoot
 // Portable versions have no application mutex. Probe the current user's
-// persistent wake pipe without connecting to it or opening a browser tab.
+// persistent wake pipe without sending a wake request.
 type
   TTokenUser = record
     Sid: NativeUInt;

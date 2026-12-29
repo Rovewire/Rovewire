@@ -1,37 +1,61 @@
-# Local multi-Agent workbench launcher (Linux / WSL / Windows)
-
-The development launcher uses the same service as the desktop bundle. It supplies source paths, optional host profiles and a development control socket. The workbench opens while the Gateway starts and remains available for diagnostics without agents.
-
-## Staging a desktop bundle
-
-Run the following commands from the repository root with Node 24. Use absolute paths for the pinned integration archive and the matching R3 Gateway executable. Choose a new output directory under an existing parent.
-
-~~~sh
-export ROVEWIRE_ADAPTER_INTEGRATION=/absolute/path/rovewire-integration-v0.0.1.26.1225.1.zip
-export ROVEWIRE_GATEWAY_BIN=/absolute/path/rovewire-gateway
-node scripts/local-agents/stage.mjs --adapter-integration "$ROVEWIRE_ADAPTER_INTEGRATION" --out "$PROGRAM"
-node --test scripts/local-agents/*.test.mjs packages/ui/ui.test.mjs
-~~~
-
-The staging command copies the service and the published web assets, including the shared modules under `web/packages/ui/`. It checks the archive length and SHA-256 against `apps/desktop/shared/adapter-assets.lock.json`, verifies the integration metadata and recomputes the R3 digest from the exported registry, requests and responses. For extraction alone use `node scripts/local-agents/integration.mjs --adapter-integration <zip> --out <service-directory>`. Keep the integration metadata, common package and license together. Discard a failed staging directory.
-
-Add the target architecture's Node 24 executable and Gateway under `runtime/`, named `node` and `rovewire-gateway`. Both names take the `.exe` suffix on Windows. Keep `resources/` beside `web/` and `service/`. Install `Rovewire.exe` at the bundle root on Windows. The launcher checks for both executables before it starts the service. Missing-Gateway diagnostics apply when the service itself is running.
-
-For standalone testing on Linux, run the bundle directly with separate absolute paths.
-
-~~~sh
-"$PROGRAM/runtime/node" "$PROGRAM/service/main.mjs" --program-root "$PROGRAM" --user-data-root "$DATA"
-~~~
-
-The service prints its actual URL. Open Settings for diagnostics or choose **退出 Rovewire** to stop the service. The managed launch uses the [desktop IPC contract](../../apps/desktop/shared/launcher/README.md). Only the launcher supplies the pipe and private stdin. The service stores versioned settings in `config/settings.json`, Gateway state in `gateway/` and logs in `logs/` under the user data root. The generated Gateway input follows the Gateway's own strict config schema. The base bundle has no installed agents.
+# Run the Flutter workbench from source
 
 ## Running from source
 
-Use `scripts/local-agents/run.sh serve --adapter-integration <zip>` or `launch.ps1 -AdapterIntegration <zip>` for a local archive. The PowerShell path must be accessible in the selected environment. With WSL use a Linux path. The source launcher can also use `ROVEWIRE_COMMON` or the built common package in the configured packages directory. The legacy root shell shortcut expects port 17860. When that port is busy, use the URL printed by the development launcher or returned by `scripts/local-agents/run.sh status`.
+Use Linux or WSL with Node 24 at `/usr/bin/node`, Flutter 3.50.2 on PATH,
+Bash and `flock`. Install the Rust toolchain for the Gateway. The Web and
+desktop clients share [one Flutter UI](../../packages/ui/lib). The Web
+service has its own process and data directory. Closing a tab leaves it
+running. Drafts are local to the browser profile and origin.
+
+1. From the repository root, build the Gateway and Web client. The first build
+   needs network access for SDK and package downloads. CanvasKit and fonts
+   are served locally at runtime.
+2. Download the integration archive identified by `asset` and `tag` in
+   [the adapter lock](../../apps/desktop/shared/adapter-assets.lock.json)
+   from the [adapter releases](https://github.com/Rovewire/Rovewire-Adapter/releases).
+3. Set the paths below and start the service. Open the **printed URL**.
+   If the default port is occupied the service uses an available port.
+
+~~~sh
+cargo build --locked -p rovewire-gateway
+./start.sh build
+export ROVEWIRE_GATEWAY_BIN="$PWD/target/debug/rovewire-gateway"
+export ROVEWIRE_ADAPTER_INTEGRATION=/absolute/path/to/the/pinned-integration.zip
+./start.sh
+~~~
+
+Use `./start.sh status` to inspect readiness and `./start.sh stop` to
+stop this profile. Stop before replacing the build. To serve a build
+from another directory set `ROVEWIRE_WEB_ROOT` to its absolute path.
+Only the approved release files are served. The service verifies the
+archive length, SHA-256 and integration contract before using it.
+
+The local service starts without a desktop launcher. Native installation
+discovery, tray actions and operating-system pickers belong to the desktop
+application. To use a configured host in the Web client, supply its
+profile as described below. The development service listens on loopback.
+For a remote workstation, forward the printed port through an authenticated
+SSH tunnel and open the forwarded loopback address.
+
+On Windows with a WSL checkout, run `start.bat build`, then `start.bat`
+from a terminal. For environment-specific paths, use the shell commands
+inside WSL. For a foreground service, use
+`scripts/local-agents/run.sh serve --adapter-integration <zip>`.
+
+## Testing a desktop service bundle
+
+The [staging script](stage.mjs) builds a service fixture, including the
+pinned integration runtime. It requires the [launcher protocol](../../apps/desktop/shared/launcher/README.md).
+The startup tests provide a launcher and a window connection.
+
+~~~sh
+ROVEWIRE_TEST_WEB_ROOT="$PWD/apps/web/build/web" node --test scripts/local-agents/*.test.mjs
+~~~
 
 ## Using the workbench
 
-Open the launcher URL. Select **设置 → Agent 与连接** to connect an installation and **工作区** to review directory access. Under **常规** you can inspect the connection, open the file inbox or stop the service. **外观** changes colors, fonts, spacing, reading width and motion on this device.
+Open the address printed at startup. The available actions depend on the connected host.
 
 Choose a workspace and an Agent to start a conversation. Use **搜索** or Ctrl+K (⌘K on macOS) to search the loaded sessions. The filter menu lets you group the list by workspace, by Agent or by both. When more history is available, load another page to include it in the search.
 
@@ -63,25 +87,11 @@ Runtime state defaults to `.local-agents` under the repository root and can be c
 - `ROVEWIRE_LOCAL_PROVIDER`, `ROVEWIRE_LOCAL_MODEL`, `ROVEWIRE_LOCAL_BASE_URL` — local OpenAI-compatible provider routing settings
 - `ROVEWIRE_LOCAL_IMAGE_INPUT=1` or `"imageInput": true` in `profile.json` enables image input for the generated DSH and Pi model profiles. Set this only for a provider and model that accept images. The environment overrides the profile. Use `0` to disable image input.
 
-Restart the workbench after changing the profile. For example, run `./start.sh stop` followed by `ROVEWIRE_LOCAL_IMAGE_INPUT=1 ./start.sh --no-open`. Image messages require both host support and a matching active provider and model. By default the generated profiles accept text input, and Pi can still attach ordinary files. Other installations keep their advertised capabilities.
-
-## Launch, status, and stop
-
-From the repository root:
-
-```bash
-./start.sh              # Start (or reuse) services and open http://127.0.0.1:17860/
-./start.sh --no-open    # Start (or reuse) services without opening a browser tab
-./start.sh status       # Check Gateway, DSH, and Pi status (also accepts -status/--status)
-./start.sh stop         # Stop only this instance's processes (also accepts -stop/--stop)
-./start.sh --shortcut   # Create/refresh Windows Explorer shortcut Rovewire.lnk (WSL)
-```
-
-In Windows Explorer (WSL share), double-click `Rovewire.lnk` generated by `./start.sh --shortcut`.
+Restart the workbench after changing the profile. For example, run `./start.sh stop` followed by `ROVEWIRE_LOCAL_IMAGE_INPUT=1 ./start.sh`. Image messages require both host support and a matching active provider and model. By default the generated profiles accept text input, and Pi can still attach ordinary files. Other installations keep their advertised capabilities.
 
 ## Ports and isolation
 
-- `127.0.0.1:17860` — Same-origin workbench (`apps/web/` + `packages/ui/`) + `/api/*` + `/api/events` SSE + `/status`
+- `127.0.0.1:17860` — Self-hosted Flutter release + `/api/*` + `/api/events` SSE + `/status`
 - `127.0.0.1:17861` — Native DSH home page (preserved with its own authentication)
 - `127.0.0.1:17862` — DSH host adapter
 - `127.0.0.1:17863` — Pi host adapter (with `--tools read,bash,grep,find,ls,write,edit` and operator-approved local extension `pi-local-ext.js`)

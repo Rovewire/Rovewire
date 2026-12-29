@@ -1,4 +1,4 @@
-//! desktop_ipc_v1. A session belongs to one authenticated connection.
+//! desktop_ipc_v2. A session belongs to one authenticated connection.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -6,12 +6,11 @@ use std::{
     io::{self, Read, Write},
 };
 
-pub const PROTOCOL: &str = "desktop_ipc_v1";
+pub const PROTOCOL: &str = "desktop_ipc_v2";
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub(crate) const REMOVE_ADAPTER: &str = "adapter.remove";
-pub const CAPABILITIES: [&str; 9] = [
+pub const CAPABILITIES: [&str; 8] = [
     "service.ready",
-    "browser.open",
     "service.shutdown",
     "discovery.scan",
     "picker.installation",
@@ -50,6 +49,9 @@ pub enum Frame {
     Error {
         id: String,
         code: String,
+    },
+    Stop {
+        id: String,
     },
     Cancel {
         id: String,
@@ -114,7 +116,7 @@ impl Session {
 
     pub(crate) fn supports_worker(&self, method: &str) -> bool {
         self.authenticated
-            && (CAPABILITIES[3..].contains(&method) || (self.removal && method == REMOVE_ADAPTER))
+            && (CAPABILITIES[2..].contains(&method) || (self.removal && method == REMOVE_ADAPTER))
     }
 
     pub(crate) fn credential(&self) -> &str {
@@ -175,7 +177,7 @@ impl Session {
     }
 }
 
-pub(crate) fn random_hex() -> io::Result<String> {
+pub fn random_hex() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| io::Error::other("OS randomness unavailable"))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

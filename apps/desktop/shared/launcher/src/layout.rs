@@ -77,15 +77,17 @@ impl Layout {
     pub fn service(&self) -> PathBuf {
         self.program.join("service/main.mjs")
     }
-    pub fn web(&self) -> PathBuf {
-        self.program.join("web")
+    pub fn window(&self) -> PathBuf {
+        self.program
+            .join("app")
+            .join(format!("RovewireWindow{}", env::consts::EXE_SUFFIX))
     }
     pub fn resources(&self) -> PathBuf {
         self.program.join("resources")
     }
 
     pub(crate) fn prepare(&self, platform: &impl DesktopPlatform) -> io::Result<()> {
-        for file in [self.node(), self.service()] {
+        for file in [self.node(), self.service(), self.window()] {
             if !file.is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -93,13 +95,11 @@ impl Layout {
                 ));
             }
         }
-        for dir in [self.web(), self.resources()] {
-            if !dir.is_dir() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    dir.display().to_string(),
-                ));
-            }
+        if !self.resources().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                self.resources().display().to_string(),
+            ));
         }
         self.check_destination(platform, &self.data)?;
         fs::create_dir_all(&self.data)

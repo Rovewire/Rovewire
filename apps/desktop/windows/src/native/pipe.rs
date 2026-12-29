@@ -169,9 +169,21 @@ pub(super) struct Service {
     wake: Wake,
     startup: Instant,
     connected: bool,
+    window: Option<window::Window>,
 }
 
 impl Service {
+    pub(super) fn open_window(
+        &mut self,
+        layout: &Layout,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'static>> {
+        let window = window::Window::start(layout, self.child.pid, launch)?;
+        let wake = window.wake();
+        self.window = Some(window);
+        Ok(wake)
+    }
+
     pub(super) fn spawn(
         platform: &Windows,
         wake: Wake,
@@ -188,6 +200,7 @@ impl Service {
             wake,
             startup: Instant::now() + IO_LIMIT,
             connected: false,
+            window: None,
         })
     }
 }
@@ -207,17 +220,68 @@ struct Transport<'a> {
     wake: Option<&'a mut dyn FnMut()>,
 }
 
+// A stop notification can arrive while the control reader is in a frame.
+// Use independent OVERLAPPED state and never cancel that pending read.
+fn notify_stop(file: &OwnedHandle, frame: &Frame) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    ipc::write_frame(&mut bytes, frame)?;
+    unsafe {
+        let event = handle(CreateEventW(null(), 1, 0, null()))?;
+        let mut ov = OVERLAPPED {
+            hEvent: event.as_raw_handle(),
+            ..Default::default()
+        };
+        let file = file.as_raw_handle();
+        let mut n = 0;
+        if WriteFile(
+            file,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            null_mut(),
+            &mut ov,
+        ) == 0
+        {
+            if GetLastError() != ERROR_IO_PENDING {
+                return Err(io::Error::last_os_error());
+            }
+            if WaitForSingleObject(ov.hEvent, 5000) != WAIT_OBJECT_0 {
+                CancelIoEx(file, &ov);
+                GetOverlappedResult(file, &ov, &mut n, 1);
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+        check(GetOverlappedResult(file, &ov, &mut n, 1))?;
+        if n as usize != bytes.len() {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+    }
+    Ok(())
+}
+
 impl Transport<'_> {
     fn wait(&mut self) -> io::Result<usize> {
         let pending = Pending(&mut self.service.data);
         let pipe = &mut self.service.wake.pipe;
-        let events = [
+        let mut events = [
             pending.0.event.as_raw_handle(),
             self.service.child.process.as_raw_handle(),
             pipe.event.as_raw_handle(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
         ];
         loop {
-            let timeout = match self.deadline {
+            let window = self.service.window.as_mut();
+            let mut count = if self.wake.is_some() { 3 } else { 2 };
+            let mut deadline = self.deadline;
+            if let Some(w) = &window {
+                if self.wake.is_some() && w.stop.is_none() {
+                    events[3..].copy_from_slice(&w.handles());
+                    count = 6;
+                }
+                deadline = deadline.into_iter().chain(w.deadline).min();
+            }
+            let timeout = match deadline {
                 None => INFINITE,
                 Some(t) => t.saturating_duration_since(Instant::now()).as_millis() as u32,
             };
@@ -225,12 +289,7 @@ impl Transport<'_> {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             unsafe {
-                match WaitForMultipleObjects(
-                    if self.wake.is_some() { 3 } else { 2 },
-                    events.as_ptr(),
-                    0,
-                    timeout,
-                ) {
+                match WaitForMultipleObjects(count, events.as_ptr(), 0, timeout) {
                     WAIT_OBJECT_0 => {
                         let mut n = 0;
                         check(GetOverlappedResult(
@@ -248,6 +307,12 @@ impl Transport<'_> {
                         pipe.connect()?;
                         if let Some(wake) = &mut self.wake {
                             wake();
+                        }
+                    }
+                    index @ 3..=5 => {
+                        let w = window.ok_or(io::ErrorKind::InvalidData)?;
+                        if let Some(frame) = w.signal(index - 3)? {
+                            notify_stop(&pending.0.file, &frame)?;
                         }
                     }
                     WAIT_TIMEOUT => return Err(io::ErrorKind::TimedOut.into()),
@@ -306,6 +371,37 @@ impl Write for Transport<'_> {
 }
 
 impl OwnedService for Service {
+    fn poll_window(&mut self) -> io::Result<()> {
+        let Some(w) = &mut self.window else {
+            return Ok(());
+        };
+        if w.deadline.is_some_and(|d| d <= Instant::now()) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if w.stop.is_some() {
+            return Ok(());
+        }
+        let pipe = &mut self.wake.pipe;
+        let [quit, ready, process] = w.handles();
+        let events = [quit, ready, process, pipe.event.as_raw_handle()];
+        unsafe {
+            match WaitForMultipleObjects(4, events.as_ptr(), 0, 0) {
+                index @ 0..=2 => {
+                    if let Some(frame) = w.signal(index)? {
+                        notify_stop(&self.data.file, &frame)?;
+                    }
+                }
+                3 => {
+                    check(DisconnectNamedPipe(pipe.file.as_raw_handle()))?;
+                    pipe.connect()?;
+                    w.wake()();
+                }
+                WAIT_TIMEOUT => (),
+                _ => return Err(io::Error::last_os_error()),
+            }
+        }
+        Ok(())
+    }
     fn pending_input(&self) -> io::Result<bool> {
         let mut n = 0;
         unsafe {
@@ -355,6 +451,9 @@ impl OwnedService for Service {
             frame,
         )
     }
+    fn accepts_shutdown(&self, id: Option<&str>) -> bool {
+        self.window.as_ref().and_then(|w| w.stop.as_deref()) == id
+    }
     fn finish(self) -> io::Result<()> {
         match unsafe { WaitForSingleObject(self.child.process.as_raw_handle(), 5000) } {
             WAIT_OBJECT_0 => {
@@ -366,6 +465,9 @@ impl OwnedService for Service {
                     ))?;
                 }
                 if code == 0 {
+                    if let Some(w) = self.window {
+                        w.finish()?;
+                    }
                     Ok(())
                 } else {
                     Err(io::Error::other(format!(

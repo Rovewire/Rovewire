@@ -47,7 +47,7 @@ impl Link {
             // both halves and retire the whole stream, never a partial frame.
             tokio::select! {
                 _ = read_frames(session.recv, link, allowed, inbound, events) => {}
-                _ = pump_writes(session.send, rx, closing) => {}
+                _ = pump_writes(&session.conn, session.send, rx, closing) => {}
                 _ = network.watch_paths(&session.conn) => {}
                 _ = session.conn.accept_bi() => {}
             }
@@ -88,9 +88,20 @@ impl Link {
     }
 }
 
-async fn pump_writes(send: SendStream, rx: mpsc::Receiver<Queued>, closing: oneshot::Receiver<()>) {
+async fn pump_writes(
+    conn: &Connection,
+    send: SendStream,
+    rx: mpsc::Receiver<Queued>,
+    closing: oneshot::Receiver<()>,
+) {
     // A close must also interrupt a writer blocked in the middle of a frame.
-    let writer = write_frames(send, rx);
+    let writer = async {
+        if write_frames(send, rx).await.is_ok() {
+            // A transport acknowledgement does not mean the peer has read the
+            // last frame. Keep receiving until its FIN, close, or our deadline.
+            conn.closed().await;
+        }
+    };
     tokio::pin!(writer);
     tokio::select! {
         _ = &mut writer => {}
@@ -110,8 +121,10 @@ async fn write_frames(mut send: SendStream, mut rx: mpsc::Receiver<Queued>) -> R
         .map_err(|_| ())?;
     }
     send.finish().map_err(|_| ())?;
-    let _ = send.stopped().await;
-    Ok(())
+    match send.stopped().await {
+        Ok(None) => Ok(()),
+        _ => Err(()),
+    }
 }
 
 async fn read_frames(

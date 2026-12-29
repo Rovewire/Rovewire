@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::TempDir;
 
+mod bundled;
+
 fn hello(session: &Session) -> Frame {
     Frame::Hello {
         protocol: PROTOCOL.into(),
@@ -32,7 +34,8 @@ fn all_frames_roundtrip_fragmented_and_concatenated() {
     let frames = [
         hello,
         ack,
-        request("1", "service.ready", json!({"url":"测试"})),
+        request("1", "service.ready", json!({"instance":"测试"})),
+        Frame::Stop { id: "end".into() },
         Frame::Cancel { id: "1".into() },
         Frame::Progress {
             id: "1".into(),
@@ -103,20 +106,23 @@ fn handshake_is_one_shot_and_bound_to_version_and_session() {
     let mut c = Session::new().unwrap();
     assert!(
         c.accept(&Frame::Hello {
-            protocol: "desktop_ipc_v2".into(),
+            protocol: "desktop_ipc_future".into(),
             token: c.credential().into()
         })
         .is_err()
     );
     let mut d = Session::new().unwrap();
-    assert!(d.accept(&request("1", "browser.open", json!({}))).is_err());
+    assert!(
+        d.accept(&request("1", "discovery.scan", json!({})))
+            .is_err()
+    );
 }
 
 #[test]
 fn terminal_is_unique_even_after_cancel() {
     let mut s = Session::new().unwrap();
     s.accept(&hello(&s)).unwrap();
-    let req = request("1", "browser.open", Value::Null);
+    let req = request("1", "discovery.scan", Value::Null);
     let cancel = Frame::Cancel { id: "1".into() };
     let progress = Frame::Progress {
         id: "1".into(),
@@ -156,6 +162,7 @@ struct Mock {
     primary: bool,
     events: RefCell<VecDeque<Option<Frame>>>,
     fail_open: Cell<bool>,
+    digests: RefCell<Vec<(Vec<u8>, String)>>,
 }
 impl Mock {
     fn new() -> Self {
@@ -172,17 +179,23 @@ impl Mock {
             primary: true,
             events: RefCell::default(),
             fail_open: Cell::default(),
+            digests: RefCell::default(),
         };
         let layout = mock.layout();
         for path in [
-            layout.web(),
+            layout.program().join("app"),
             layout.resources(),
             program.join("service"),
             program.join("runtime"),
         ] {
             fs::create_dir(path).unwrap();
         }
-        for path in [layout.node(), layout.service(), layout.gateway()] {
+        for path in [
+            layout.node(),
+            layout.service(),
+            layout.gateway(),
+            layout.window(),
+        ] {
             fs::write(path, []).unwrap();
         }
         mock
@@ -232,6 +245,16 @@ impl DesktopPlatform for Mock {
     }
     type Guard = ();
     type Service = Service;
+    fn sha256(&self, bytes: &[u8]) -> io::Result<String> {
+        self.trace.calls.borrow_mut().push("hash".into());
+        Ok(self
+            .digests
+            .borrow()
+            .iter()
+            .find(|(data, _)| data == bytes)
+            .map(|(_, digest)| digest.clone())
+            .unwrap_or_else(|| "0".repeat(64)))
+    }
     fn user_data_dir(&self) -> io::Result<PathBuf> {
         Ok(self.data.clone())
     }
@@ -251,12 +274,23 @@ impl DesktopPlatform for Mock {
             file: (hash.finish() as u128).to_le_bytes(),
         })
     }
-    fn open_browser(&self, url: &str) -> io::Result<()> {
-        self.trace.calls.borrow_mut().push(url.into());
+    fn open_window(
+        &self,
+        layout: &Layout,
+        _: &mut Self::Service,
+        launch: &WindowLaunch,
+    ) -> io::Result<WindowWake<'_>> {
+        assert!(layout.window().is_file());
+        assert_eq!(launch.endpoint.len(), 64);
+        assert_eq!(launch.ticket.len(), 64);
+        assert_ne!(launch.endpoint, launch.ticket);
+        self.trace.calls.borrow_mut().push("window".into());
         if self.fail_open.replace(false) {
             return Err(io::ErrorKind::Other.into());
         }
-        Ok(())
+        Ok(Box::new(|| {
+            self.trace.calls.borrow_mut().push("wake".into())
+        }))
     }
     fn spawn_owned(
         &self,
@@ -281,110 +315,117 @@ impl DesktopPlatform for Mock {
     }
 }
 
-const URL: &str = "http://127.0.0.1:4000/";
+const INSTANCE: &str = "88888888-5c53-484a-ad26-4a38d958c611";
 fn ready() -> Option<Frame> {
-    Some(request("1", "service.ready", json!({"url":URL})))
+    Some(request(
+        "1",
+        "service.ready",
+        json!({"instance":INSTANCE,"revision":3}),
+    ))
 }
 fn shutdown() -> Option<Frame> {
     Some(request("end", "service.shutdown", Value::Null))
 }
 
 #[test]
-fn startup_wakes_browser_and_shutdown_are_ordered() {
+fn startup_wakes_only_the_owned_window_and_closes_in_order() {
+    let m = Mock::new();
+    m.queue([None, ready(), None, None, shutdown()]);
+    run(&m, &m.layout()).unwrap();
+    assert_eq!(
+        *m.trace.calls.borrow(),
+        ["spawn", "window", "wake", "wake", "finish", "drop"]
+    );
+    let replies = m.trace.replies.borrow();
+    let [
+        Frame::HelloAck { capabilities, .. },
+        Frame::Result { result, .. },
+        Frame::Result { id, .. },
+    ] = replies.as_slice()
+    else {
+        panic!("unexpected launch sequence");
+    };
+    assert_eq!(capabilities, &CAPABILITIES);
+    assert_eq!(id, "end");
+    assert_eq!(result["instance"], INSTANCE);
+    assert_eq!(result["revision"], 3);
+    assert_ne!(result["ticket"], result["endpoint"]);
+}
+
+#[test]
+fn readiness_is_typed_and_cannot_choose_a_window_or_request_stop() {
     let m = Mock::new();
     m.queue([
-        None,
+        Some(request("a", "window.exit", Value::Null)),
+        Some(request("b", "service.ready", json!({"revision":3}))),
+        Some(request(
+            "c",
+            "service.ready",
+            json!({"instance":INSTANCE,"revision":4}),
+        )),
+        Some(request(
+            "d",
+            "service.ready",
+            json!({"instance":INSTANCE,"revision":3,"path":"untrusted"}),
+        )),
+        Some(request(
+            "e",
+            "service.ready",
+            json!({"instance":"invalid","revision":3}),
+        )),
         ready(),
-        None,
-        Some(request("2", "browser.open", Value::Null)),
+        Some(request(
+            "f",
+            "service.ready",
+            json!({"instance":INSTANCE,"revision":3}),
+        )),
+        Some(request("g", "service.shutdown", json!({"id":"unowned"}))),
         shutdown(),
     ]);
     run(&m, &m.layout()).unwrap();
     assert_eq!(
         *m.trace.calls.borrow(),
-        ["spawn", URL, URL, URL, "finish", "drop"]
+        ["spawn", "window", "finish", "drop"]
     );
-    assert!(
-        matches!(&m.trace.replies.borrow()[..],[Frame::HelloAck{capabilities,..},Frame::Result{..},Frame::Result{..},Frame::Result{id,..}] if capabilities==&CAPABILITIES && id=="end")
-    );
-}
-#[test]
-fn unsupported_and_untrusted_urls_cannot_reach_shell() {
-    let m = Mock::new();
-    m.queue([
-        Some(request("a", "discovery.scan", Value::Null)),
-        Some(request("b", "browser.open", Value::Null)),
-    ]);
-    for (i, url) in [
-        "file:///tmp/x",
-        "http://127.0.0.1:0",
-        "http://127.0.0.1:80@evil.com",
-        "https://example.org",
-        "http://127.0.0.1:42/\0",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        m.queue([Some(request(
-            &format!("bad{i}"),
-            "service.ready",
-            json!({"url":url}),
-        ))]);
-    }
-    m.queue([
-        ready(),
-        Some(request("c", "browser.open", json!({"url":"file:///bad"}))),
-        Some(request("d", "service.ready", json!({"url":URL}))),
-        shutdown(),
-    ]);
-    run(&m, &m.layout()).unwrap();
-    assert_eq!(*m.trace.calls.borrow(), ["spawn", URL, "finish", "drop"]);
     let replies = m.trace.replies.borrow();
     let codes: Vec<_> = replies
         .iter()
-        .filter_map(|f| {
-            if let Frame::Error { code, .. } = f {
-                Some(code.as_str())
-            } else {
-                None
-            }
+        .filter_map(|f| match f {
+            Frame::Error { code, .. } => Some(code.as_str()),
+            _ => None,
         })
         .collect();
     assert_eq!(
         codes,
         [
             "unsupported_capability",
-            "not_ready",
-            "invalid_url",
-            "invalid_url",
-            "invalid_url",
-            "invalid_url",
-            "invalid_url",
-            "invalid_url",
-            "already_ready"
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "invalid_request",
+            "already_ready",
+            "invalid_request"
         ]
     );
 }
 #[test]
-fn browser_failure_can_be_retried_and_eof_reaps_tree() {
+fn a_window_failure_does_not_start_another_client_or_leave_a_service() {
     let m = Mock::new();
     m.fail_open.set(true);
-    m.queue([ready(), Some(request("2", "browser.open", Value::Null))]);
+    m.queue([ready()]);
     assert_eq!(
         run(&m, &m.layout()).unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
-    assert_eq!(*m.trace.calls.borrow(), ["spawn", URL, URL, "drop"]);
-    assert!(
-        matches!(&m.trace.replies.borrow()[1],Frame::Error{code,..} if code=="browser_open_failed")
-    );
+    assert_eq!(*m.trace.calls.borrow(), ["spawn", "window", "drop"]);
+    assert!(matches!(&m.trace.replies.borrow()[1],Frame::Error{code,..} if code=="window_failed"));
 }
 #[test]
 fn duplicate_request_closes_transport_without_repeating_effect() {
     let m = Mock::new();
     m.queue([ready(), ready()]);
     assert!(run(&m, &m.layout()).is_err());
-    assert_eq!(*m.trace.calls.borrow(), ["spawn", URL, "drop"]);
+    assert_eq!(*m.trace.calls.borrow(), ["spawn", "window", "drop"]);
     assert_eq!(m.trace.replies.borrow().len(), 2);
 }
 #[test]
@@ -401,7 +442,7 @@ fn missing_required_assets_prevent_spawn() {
     for asset in [
         Layout::node,
         Layout::service,
-        Layout::web,
+        Layout::window,
         Layout::resources,
     ] {
         let m = Mock::new();
@@ -426,7 +467,10 @@ fn missing_gateway_still_opens_the_workbench() {
     fs::remove_file(m.layout().gateway()).unwrap();
     m.queue([ready(), shutdown()]);
     run(&m, &m.layout()).unwrap();
-    assert_eq!(*m.trace.calls.borrow(), ["spawn", URL, "finish", "drop"]);
+    assert_eq!(
+        *m.trace.calls.borrow(),
+        ["spawn", "window", "finish", "drop"]
+    );
 }
 
 #[test]
@@ -496,21 +540,7 @@ fn launcher_config_cannot_follow_a_redirected_subdirectory() {
 }
 
 #[test]
-fn valid_ipv6_and_immediate_shutdown_do_not_require_external_services() {
-    let m = Mock::new();
-    m.queue([
-        Some(request(
-            "1",
-            "service.ready",
-            json!({"url":"http://[::1]:65535"}),
-        )),
-        shutdown(),
-    ]);
-    run(&m, &m.layout()).unwrap();
-    assert_eq!(
-        *m.trace.calls.borrow(),
-        ["spawn", "http://[::1]:65535", "finish", "drop"]
-    );
+fn immediate_shutdown_does_not_require_a_window_or_gateway() {
     let m = Mock::new();
     m.queue([shutdown()]);
     run(&m, &m.layout()).unwrap();

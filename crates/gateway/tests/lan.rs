@@ -365,6 +365,34 @@ async fn raw_peer_cannot_use_gateway_alpn_or_exceed_granted_receive_limit() {
 }
 
 #[tokio::test]
+async fn closing_link_keeps_the_reader_alive_until_the_peer_drains_the_last_frame() {
+    let mut peer = Peer::start(LOOPBACK).await;
+    let (endpoint, addr) = raw_endpoint(&peer).await;
+    let conn = timeout(DEADLINE, endpoint.connect(addr, b"rovewire/lan/1"))
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send.write_all(&0u32.to_be_bytes()).await.unwrap();
+    let link = peer.event().await["link"].as_u64().unwrap();
+    peer.send(link, "rejected").await;
+    peer.command(json!({"op":"close","link":link})).await;
+    let data = timeout(DEADLINE, recv.read_to_end(32))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(data, b"\0\0\0\x08rejected");
+    // Receiving FIN proves the writer has drained. The reverse direction must
+    // still be usable until the peer has consumed the payload and closed it.
+    send.write_all(b"\0\0\0\x05reply").await.unwrap();
+    peer.message(link, "reply").await;
+    send.finish().unwrap();
+    peer.closed(link).await;
+    endpoint.close().await;
+    peer.eof().await;
+}
+
+#[tokio::test]
 async fn stalled_writer_does_not_block_replies_or_owner_close() {
     let mut peer = Peer::start(LOOPBACK).await;
     let (endpoint, addr) = raw_endpoint(&peer).await;

@@ -15,7 +15,7 @@ $Integration = (Resolve-Path -LiteralPath $Integration).ProviderPath
 $NodeExe = (Resolve-Path -LiteralPath $NodeExe).ProviderPath
 $NodeLicense = (Resolve-Path -LiteralPath $NodeLicense).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
-$zip = "$OutDir\Rovewire-0.0.1-windows-x64.zip"
+$zip = "$OutDir\Rovewire-windows-x64.zip"
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$OutDir\SHA256SUMS")) {
     throw 'Use a fresh output directory'
 }
@@ -54,6 +54,13 @@ try {
     }
     $revision = Read-Repository rev-parse HEAD
     if (!$DevelopmentOverride -and (Read-Repository status --porcelain)) { throw 'Release requires a clean worktree' }
+    Push-Location -LiteralPath "$root\apps\desktop"
+    try {
+        flutter --no-version-check pub get --offline --enforce-lockfile
+        if ($LASTEXITCODE) { throw 'Cache the locked Flutter dependencies before packaging' }
+        flutter --no-version-check build windows --release --no-pub --target=windows/main.dart
+        if ($LASTEXITCODE) { throw 'Flutter Windows build failed' }
+    } finally { Pop-Location }
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $root) } else { "$root\target" }
     $msvc = '+stable-x86_64-pc-windows-msvc'
     # Do not require the Visual C++ Redistributable on the target PC.
@@ -69,7 +76,7 @@ try {
     if ($DevelopmentOverride) { $common += '--development' }
     & $NodeExe "$tools\verify-package.mjs" @common --assemble $stage --bin "$target\release" --license $NodeLicense
     if ($LASTEXITCODE) { throw 'Staging failed' }
-    # Fix entry order and DOS timestamps, including the required empty directories.
+    # Fix entry order and DOS timestamps, including directory entries.
     $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
     try {
         [string[]]$paths = [IO.Directory]::GetFileSystemEntries($stage, '*', 'AllDirectories')

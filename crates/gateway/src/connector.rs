@@ -159,17 +159,26 @@ mod tests {
         let peer = crate::SecretKey::generate().public();
         let other = crate::SecretKey::generate().public();
         let grants = || HashMap::from([("w".into(), vec![peer])]);
-        let host = || {
-            DshHost::new("127.0.0.1:1".parse().unwrap(), "a".repeat(64), grants()).unwrap()
-        };
+        let host =
+            || DshHost::new("127.0.0.1:1".parse().unwrap(), "a".repeat(64), grants()).unwrap();
         let framed = |host| Connection::Framed(Arc::new(host));
         let managed = || host().scoped(grants()).managed(grants());
         for agent in MANAGED_AGENTS.into_iter().filter(|agent| *agent != "pi") {
             let writer = framed(managed().desktop(agent));
             let denied = [
                 framed(host().desktop(agent)),
-                framed(host().scoped(grants()).managed(HashMap::new()).desktop(agent)),
-                framed(host().scoped(HashMap::new()).managed(grants()).desktop(agent)),
+                framed(
+                    host()
+                        .scoped(grants())
+                        .managed(HashMap::new())
+                        .desktop(agent),
+                ),
+                framed(
+                    host()
+                        .scoped(HashMap::new())
+                        .managed(grants())
+                        .desktop(agent),
+                ),
                 framed(managed()),
                 framed(managed().desktop("pi")),
                 framed(managed().desktop("unregistered")),
@@ -200,7 +209,12 @@ mod tests {
                 assert!(!writer.managed_control(peer, "", op));
                 assert!(denied.iter().all(|h| !h.managed_control(peer, "w", op)));
             }
-            for op in ["workspace.restore", "extension.invoke", "history.revert", "future.op"] {
+            for op in [
+                "workspace.restore",
+                "extension.invoke",
+                "history.revert",
+                "future.op",
+            ] {
                 assert!(!writer.managed_control(peer, "w", op));
             }
         }

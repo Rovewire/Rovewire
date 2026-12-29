@@ -15,6 +15,7 @@ pub fn profile(host: &str, mode: &str) -> Value {
         "catalog.list",
         "session.bind",
         "message.submit",
+        "history.page",
         "sync.snapshot",
         "sync.pull",
         "resource.begin",

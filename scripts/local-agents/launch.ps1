@@ -1,6 +1,15 @@
-param([ValidateSet('start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native, [string]$AdapterIntegration)
+param([ValidateSet('build','start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native, [string]$AdapterIntegration)
 $ErrorActionPreference = 'Stop'
 if ($AdapterIntegration) { $env:ROVEWIRE_ADAPTER_INTEGRATION = $AdapterIntegration }
+if ($Native -and $Action -eq 'build') {
+    Push-Location (Join-Path $PSScriptRoot '..\..\apps\web')
+    try {
+        & flutter.bat --no-version-check pub get --enforce-lockfile
+        if ($LASTEXITCODE) { throw 'Flutter dependencies unavailable.' }
+        & flutter.bat --no-version-check build web --release --no-pub --no-web-resources-cdn
+        exit $LASTEXITCODE
+    } finally { Pop-Location }
+}
 if ($Native) {
     if (-not $env:ROVEWIRE_LOCAL_STATE -or -not $env:ROVEWIRE_GATEWAY_BIN) {
         throw 'Native mode requires explicit state and Windows Gateway.'
@@ -32,6 +41,11 @@ if (-not $script) {
 $arguments = @('-d',$distro,'--exec','/bin/bash',$script)
 $wsl = "$env:SystemRoot\System32\wsl.exe"
 
+if ($Action -eq 'build') {
+    $entry = $script -replace '/[^/]+$', '/../../start.sh'
+    & $wsl -d $distro --exec /bin/bash $entry build
+    exit $LASTEXITCODE
+}
 if ($Action -ne 'start') {
     & $wsl @arguments $Action
     if ($LASTEXITCODE -eq 3) { Write-Host 'Rovewire is not running.' }
@@ -56,7 +70,6 @@ do {
         try { $remote = Invoke-RestMethod -Uri ($address + 'status') -TimeoutSec 2 -MaximumRedirection 0 } catch {}
         if ($remote -and $remote.instance -eq $localState.instance -and $remote.workbench.state -eq 'ready') {
             Write-Host "Rovewire $address PID $($localState.pid)"
-            Start-Process -FilePath $address -WindowStyle Normal
             exit 0
         }
     }

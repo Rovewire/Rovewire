@@ -63,6 +63,19 @@ function checkPackage(bytes, id, version, runtime) {
   for (const name of compiledModules[id]) requireEntry(files, name);
 }
 
+// Development directories may omit the independent downloads. In either
+// mode, inspect every ZIP, including other versions and case variants.
+export function checkAdapterZipNames(directory, ids, version, { requireAll = false } = {}) {
+  const expected = new Set(ids.map(id => `${id}-windows-x64-v${version}.zip`));
+  const integration = `rovewire-integration-v${version}.zip`;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (!/\.zip$/i.test(entry.name)) continue;
+    assert.ok(entry.isFile() && (entry.name === integration || expected.delete(entry.name)),
+      'Missing or unexpected adapter ZIP: ' + entry.name);
+  }
+  if (requireAll) assert.equal(expected.size, 0, 'Missing or unexpected adapter ZIP: ' + [...expected].join(', '));
+}
+
 // A release must publish every catalog ZIP at the URL the launcher derives.
 // Runtime updates remain independent and can select just one signed entry.
 export function verifyAdapterDownloads({ directory, catalog, publicKey, integrationBytes }) {
@@ -83,8 +96,7 @@ export function verifyAdapterDownloads({ directory, catalog, publicKey, integrat
   const signed = decodeIndex(envelope, [publicKey], ids);
   assert.deepEqual(bundledAgentIds(JSON.parse(envelope.payload).adapters), ids, 'Index and catalog IDs differ');
   const suffix = `-windows-x64-v${version}.zip`;
-  const names = readdirSync(directory).filter(name => name.endsWith(suffix));
-  assert.deepEqual(names.sort(), ids.map(id => id + suffix).sort(), 'Missing or unexpected adapter ZIP');
+  checkAdapterZipNames(directory, ids, version, { requireAll: true });
   let sessionHost;
   for (const id of ids) {
     const asset = signed.get(id);

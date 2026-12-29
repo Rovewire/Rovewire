@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: rovewire-release
@@ -76,6 +78,10 @@ jobs:
           DRY_RUN=$(grep '^dry_run=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
           RELEASE_VERSION=$(grep '^release_version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
           if [ "$DRY_RUN" = "false" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$GITHUB_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "Publish the checked-out main commit only" >&2
+              exit 1
+            fi
             if git ls-remote --exit-code --tags origin "refs/tags/v$RELEASE_VERSION" >/dev/null 2>&1; then
               echo "Tag v$RELEASE_VERSION already exists on origin" >&2
               exit 1
@@ -157,7 +163,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
         run: cargo build --locked -p rovewire-gateway
 
-      - name: Run Node service, UI and script tests
+      - name: Run Node service and script tests
         shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
@@ -165,8 +171,47 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ROVEWIRE_GATEWAY_BIN = Join-Path $env:CARGO_TARGET_DIR 'debug/rovewire-gateway.exe'
-          node --test 'apps/desktop/shared/service/*.test.mjs' 'packages/ui/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
+          node --test 'apps/desktop/shared/service/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
           if ($LASTEXITCODE) { throw 'Node tests failed' }
+
+      - name: Prepare pinned Flutter for the shared workbench
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
+          $flutter = Get-Content scripts/distribution/flutter-windows-x64.json -Raw | ConvertFrom-Json
+          git clone --depth 1 --branch $flutter.version https://github.com/flutter/flutter.git $sdk
+          if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -cne $flutter.revision) {
+            throw 'Unexpected Flutter SDK revision'
+          }
+          if ((Get-Content (Join-Path $sdk 'bin/internal/engine.version') -Raw).Trim() -cne $flutter.engineRevision) {
+            throw 'Unexpected Flutter engine revision'
+          }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          & "$sdk\bin\flutter.bat" --no-version-check precache --windows --web
+          if ($LASTEXITCODE) { throw 'Flutter Windows engine unavailable' }
+
+      - name: Test the shared workbench, Windows client and independent Web build
+        shell: pwsh
+        run: |
+          foreach ($dir in 'packages/ui','apps/desktop','apps/web') {
+            Push-Location $dir
+            try {
+              flutter --no-version-check pub get --enforce-lockfile
+              if ($LASTEXITCODE) { throw "Locked dependencies failed for $dir" }
+              flutter --no-version-check analyze --no-pub
+              if ($LASTEXITCODE) { throw "Flutter analysis failed for $dir" }
+              if ($dir -eq 'apps/web') {
+                flutter --no-version-check build web --release --no-pub --no-web-resources-cdn
+                if ($LASTEXITCODE) { throw 'Flutter Web build failed' }
+                $env:ROVEWIRE_TEST_WEB_ROOT = (Resolve-Path 'build/web').Path
+                node --test ../../scripts/local-agents/flutter-site.test.mjs
+                if ($LASTEXITCODE) { throw 'Flutter Web assets unavailable' }
+                continue
+              }
+              flutter --no-version-check test --no-pub
+              if ($LASTEXITCODE) { throw "Flutter tests failed for $dir" }
+            } finally { Pop-Location }
+          }
 
       - name: Download and verify pinned Node.js runtime
         id: node
@@ -219,7 +264,7 @@ jobs:
           $outDir = Join-Path $env:RUNNER_TEMP ('portable-out-' + [guid]::NewGuid())
           pwsh apps/desktop/windows/packaging/portable.ps1 -Integration $env:INTEGRATION_ZIP -NodeExe (Join-Path $env:NODE_DIR 'node.exe') -NodeLicense (Join-Path $env:NODE_DIR 'LICENSE') -OutDir $outDir -Dumpbin $dumpbin
           if ($LASTEXITCODE) { throw 'Portable packaging failed' }
-          $zipPath = Join-Path $outDir 'Rovewire-0.0.1-windows-x64.zip'
+          $zipPath = Join-Path $outDir 'Rovewire-windows-x64.zip'
           if (!(Test-Path -LiteralPath $zipPath)) { throw "Expected portable archive not found: $zipPath" }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"
@@ -298,6 +343,14 @@ jobs:
           archive: false
           if-no-files-found: error
 
+      - name: Attest the verified Windows installer
+        if: steps.version.outputs.dry_run == 'false'
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.assets.outputs.installer_path }}
+          create-storage-record: false
+
       - name: Create draft GitHub Release
         if: steps.version.outputs.dry_run == 'false'
         shell: pwsh
@@ -321,6 +374,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
           INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
           METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
@@ -332,6 +386,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Draft release lookup failed' }
           node scripts/distribution/build-release-manifest.mjs --metadata-dir $env:METADATA_DIR --verify-dir $verifyDir --draft $draft
           if ($LASTEXITCODE) { throw 'Draft release verification failed' }
+          $download = Join-Path $verifyDir ([IO.Path]::GetFileName($env:INSTALLER_PATH))
+          $workflow = "$env:GITHUB_REPOSITORY/.github/workflows/release.yml"
+          gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners
+          if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }
 
       - name: Publish verified release
         if: steps.version.outputs.dry_run == 'false'
