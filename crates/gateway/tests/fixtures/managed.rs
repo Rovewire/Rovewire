@@ -140,6 +140,8 @@ fn profile(host: &str, legacy: bool) -> Value {
     ops["resource.begin"]["kinds"] = json!(["image"]);
     for (op, direction) in [
         ("history.page", "read"),
+        ("live.baseline", "read"),
+        ("live.pull", "subscribe"),
         ("state.read", "read"),
         ("state.wait", "subscribe"),
         ("model.list", "read"),
@@ -231,6 +233,11 @@ fn exchange(x: &Value, profile: &Value, session: &mut Value) -> Value {
         "session.rename" => json!({"receipt":receipt, "title":x["body"]["title"]}),
         "session.archive" => json!({"receipt":receipt, "archived":x["body"]["archived"]}),
         "context.compact" => json!({"receipt":receipt}),
+        "live.baseline" => json!({
+            "active":true,"epoch":"epoch","after":"0","turn_id":"t","attempt_id":"a",
+            "blocks":[],"pending_interactions_summary":summary,"pending_ids":[],"truncated":false,"gaps":[]
+        }),
+        "live.pull" => json!({"epoch":"epoch","next":"0","frames":[],"has_more":false}),
         "history.page" if session["stalled_history"] == true => {
             let previous = x["route"]["checkpoint"].as_u64().unwrap_or(0);
             json!({"checkpoint":previous+1, "records":[], "has_more":true})

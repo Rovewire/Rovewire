@@ -7,7 +7,7 @@ use rovewire_protocol::session::{AgentAttemptOutcome, AgentTaskState, SessionLog
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use rovewire_protocol::exchange::CAPABILITY;
+use rovewire_protocol::exchange::{CAPABILITY, CAPABILITY_R4};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HelloOffer {
@@ -21,13 +21,17 @@ impl Default for HelloOffer {
         Self {
             revision: "1".into(),
             required: vec![CAPABILITY.into()],
-            optional: Vec::new(),
+            optional: vec![CAPABILITY_R4.into()],
         }
     }
 }
 impl HelloOffer {
+    /// Request an R3-only link, including when the other peer supports R4.
     pub fn with_r3() -> Self {
-        Self::default()
+        Self {
+            optional: Vec::new(),
+            ..Self::default()
+        }
     }
 }
 
@@ -37,6 +41,14 @@ pub enum ApiRequest {
     FileTransfer { op: String, body: Value },
     HostExchange(Box<rovewire_protocol::exchange::Exchange>),
 }
+pub(crate) fn session_revision(selected: &[String]) -> u8 {
+    if selected.iter().any(|name| name == CAPABILITY_R4) {
+        4
+    } else {
+        3
+    }
+}
+
 impl ApiRequest {
     pub(crate) fn check_capabilities(&self, selected: &[String]) -> Result<(), GatewayError> {
         if !selected.iter().any(|c| c == CAPABILITY) {
@@ -46,7 +58,7 @@ impl ApiRequest {
             ));
         }
         if let Self::HostExchange(x) = self
-            && x.revision != 3
+            && x.revision != session_revision(selected)
         {
             return Err(GatewayError::new(
                 ErrorCode::UnsupportedCapability,

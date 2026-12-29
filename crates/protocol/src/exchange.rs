@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::OnceLock};
 
+mod r4;
+
+pub const CAPABILITY_R4: &str = "host_session_v1_r4";
 pub const CAPABILITY: &str = "host_session_v1_r3";
 pub const REQUEST_SCHEMA: &str =
     include_str!("../../../docs/schemas/host-session-r3-request.schema.json");
@@ -224,8 +227,10 @@ impl Exchange {
         self.if_match.is_object() && self.body["preview"] != true
     }
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.revision != 3 {
-            return Err("unsupported_capability");
+        match self.revision {
+            3 => (),
+            4 => r4::request(self)?,
+            _ => return Err("unsupported_capability"),
         }
         let doc = request_schema();
         let rule = doc["oneOf"]
@@ -236,6 +241,8 @@ impl Exchange {
             .ok_or("unsupported_capability")?;
         let mut data = serde_json::to_value(self).map_err(|_| "invalid_request")?;
         data["method"] = json!("host_exchange");
+        // R4 adds no operation fields to the closed R3 request grammar.
+        data["revision"] = json!(3);
         if !valid(doc, rule, &data) {
             return Err("invalid_request");
         }
@@ -308,32 +315,61 @@ impl Exchange {
         ok.then_some(()).ok_or("invalid_request")
     }
     pub fn reply(&self, result: Result<Value, &str>) -> Value {
-        let mut v = json!({"revision":3,"request_id":self.request_id,"op":self.op});
-        match result {
-            Ok(r) => v["result"] = r,
-            Err(code) => {
-                let unknown = matches!(code, "outcome_unknown" | "release_pending");
-                let stage = match code {
-                    "grant_denied" | "stale_binding" => "authorization",
-                    "unsupported_capability" => "negotiation",
-                    "invalid_request" | "unsupported_semantics" | "payload_too_large" => {
-                        "validation"
-                    }
-                    "outcome_unknown" | "release_pending" => "recovery",
-                    "execution_failed" => "dispatch",
-                    _ => "admission",
-                };
-                v["error"] = json!({"code":code,"stage":stage,"message":code,"effect":if unknown{"unknown"}else{"none"},"retryable":matches!(code,"backpressure"|"rate_limited")})
+        let result = match result {
+            Ok(result) => result,
+            Err(code) => return error_reply(self.revision, &self.op, &self.request_id, code),
+        };
+        let mut v = json!({"revision":self.revision,"request_id":self.request_id,"op":self.op});
+        if self.revision == 4
+            && let Some(source) = r4::source(&self.op)
+        {
+            if r4::request(self).is_err() {
+                return error_reply(self.revision, &self.op, &self.request_id, "invalid_request");
             }
+            v["projection"] = json!({"version":1,"source":source,
+                "session_id":self.target["session_id"],"binding_id":self.target["binding_id"]});
         }
+        v["result"] = result;
         v
     }
+}
+
+/// Even an invalid operation body can have an unambiguous correlation header.
+pub fn error_reply(revision: u8, op: &str, request_id: &str, code: &str) -> Value {
+    let unknown = matches!(code, "outcome_unknown" | "release_pending");
+    let stage = match code {
+        "grant_denied" | "stale_binding" => "authorization",
+        "unsupported_capability" => "negotiation",
+        "invalid_request" | "unsupported_semantics" | "payload_too_large" => "validation",
+        "outcome_unknown" | "release_pending" => "recovery",
+        "execution_failed" => "dispatch",
+        _ => "admission",
+    };
+    json!({"revision":revision,"op":op,"request_id":request_id,
+        "error":{"code":code,"stage":stage,"message":code,"effect":if unknown{"unknown"}else{"none"},
+        "retryable":matches!(code,"backpressure"|"rate_limited")}})
+}
+
+impl Exchange {
     pub fn matches(&self, v: &Value) -> bool {
+        self.matches_inner(v, self.revision == 4)
+    }
+
+    /// Check an R3 result before the Gateway attests to it on an R4 link.
+    pub fn matches_for_projection(&self, v: &Value) -> bool {
+        self.revision == 3 && self.matches_inner(v, true)
+    }
+
+    fn matches_inner(&self, v: &Value, check_read: bool) -> bool {
         if v["op"] != self.op || v["request_id"] != self.request_id {
             return false;
         }
         let doc = response_schema();
-        let options = doc["$defs"]["Data"]["oneOf"].as_array().unwrap();
+        let options = match self.revision {
+            3 => doc["$defs"]["Data"]["oneOf"].as_array().unwrap(),
+            4 => r4::response_rules(),
+            _ => return false,
+        };
         if v.get("error").is_some() {
             let e = &v["error"];
             return valid(doc, options.last().unwrap(), v)
@@ -350,9 +386,19 @@ impl Exchange {
             return false;
         }
         let result = &v["result"];
+        if check_read && !r4::consistent(self, v) {
+            return false;
+        }
         if self.op == "request.lookup" {
             return result.get("receipt").is_none_or(|r| {
-                r["receipt_id"] == self.body["original_request_id"] && receipt_valid(r)
+                r["receipt_id"] == self.body["original_request_id"]
+                    && receipt_valid(r)
+                    && (self.revision == 3
+                        || result.get("result").is_none_or(|original| {
+                            ["receipt_id", "state", "effect"]
+                                .iter()
+                                .all(|k| original["receipt"][k] == r[k])
+                        }))
             });
         }
         if result.get("has_more").is_some()

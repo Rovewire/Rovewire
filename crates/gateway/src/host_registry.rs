@@ -43,6 +43,11 @@ impl Deref for Lease {
 }
 
 impl Lease {
+    /// Identify the authorization generation without keeping a draining host busy.
+    pub(crate) fn generation(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.generation)
+    }
+
     pub(crate) fn same_generation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.generation, &other.generation)
     }

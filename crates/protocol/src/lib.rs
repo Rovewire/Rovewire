@@ -17,6 +17,10 @@ pub struct Hello {
 }
 
 impl Hello {
+    pub fn requires(&self, name: &str) -> bool {
+        self.required.iter().any(|required| required == name)
+    }
+
     pub fn offers(&self, name: &str) -> bool {
         self.required
             .iter()

@@ -176,7 +176,10 @@ async fn authenticated_local_core(relay: Option<RelayMode>) {
     let (dialer, acceptor) = peers(&client_handle, &server_handle).await;
     assert_eq!(dialer.id(), server_key.public());
     assert_eq!(acceptor.id(), client_key.public());
-    assert_eq!(dialer.capabilities(), &["host_session_v1_r3"]);
+    assert_eq!(
+        dialer.capabilities(),
+        &["host_session_v1_r3", "host_session_v1_r4"]
+    );
     assert_eq!(acceptor.capabilities(), dialer.capabilities());
 
     let (dialer, acceptor) = (acceptor.local_core(), dialer.local_core());
@@ -365,6 +368,36 @@ async fn negotiation_and_identity_fail_closed() {
         ErrorCode::UnsupportedCapability
     );
 
+    for offer in [
+        HelloOffer {
+            revision: "4".into(),
+            ..HelloOffer::default()
+        },
+        HelloOffer {
+            required: vec!["host_session_v1_r4".into()],
+            optional: vec![],
+            ..HelloOffer::default()
+        },
+        HelloOffer {
+            required: vec![],
+            optional: vec!["host_session_v1_r3".into(), "host_session_v1_r4".into()],
+            ..HelloOffer::default()
+        },
+    ] {
+        let (outgoing, incoming) = tokio::join!(
+            client_handle.dial_with_offer(server_handle.addr(), offer),
+            tokio::time::timeout(DEADLINE, server_handle.accept()),
+        );
+        assert_eq!(
+            outgoing.err().unwrap().code,
+            ErrorCode::UnsupportedCapability
+        );
+        assert_eq!(
+            incoming.unwrap().err().unwrap().code,
+            ErrorCode::UnsupportedCapability
+        );
+    }
+
     let intruder = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .bind()
@@ -414,11 +447,12 @@ async fn receive_body<T: DeserializeOwned>(rx: &mut RecvStream, count: u32) -> T
 async fn raw_link(
     client: &Endpoint,
     server: &GatewayHandle,
+    offer: HelloOffer,
 ) -> (Connection, rovewire_gateway::Peer) {
     let connect = async {
         let conn = client.connect(server.addr(), ALPN).await.unwrap();
         let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-        send_frame(&mut tx, &HelloOffer::default()).await;
+        send_frame(&mut tx, &offer).await;
         tx.finish().unwrap();
         let reply: Value = receive(&mut rx).await;
         assert_eq!(reply["status"], "ok");
@@ -433,6 +467,124 @@ async fn raw_call(conn: &Connection, value: &Value) -> Value {
     send_frame(&mut tx, value).await;
     tx.finish().unwrap();
     receive(&mut rx).await
+}
+
+#[tokio::test]
+async fn r4_correlates_invalid_exchanges_and_rejects_mixed_revisions_before_dispatch() {
+    let client = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let server = Gateway::bind(config(SecretKey::generate(), client.id()))
+        .await
+        .unwrap()
+        .with_r3(&tmp.path().join("sessions.db"))
+        .unwrap();
+    let handle = server.attach();
+    let (conn, peer) = raw_link(&client, &handle, HelloOffer::default()).await;
+    assert_eq!(peer.session_revision(), 4);
+    let request = json!({"method":"host_exchange","revision":4,
+        "request_id":"16727ac3-1e59-4e99-844b-000000000003",
+        "op":"history.page","target":{"session_id":"s","binding_id":"b"},"body":{}});
+    for (key, value, expected) in [
+        ("revision", json!(3), "unsupported_capability"),
+        ("revision", json!(5), "unsupported_capability"),
+        ("revision", json!("4"), "invalid_request"),
+        ("target", json!({"session_id":"s"}), "invalid_request"),
+        (
+            "target",
+            json!({"session_id":"","binding_id":"b"}),
+            "invalid_request",
+        ),
+        (
+            "body",
+            json!({"view_id":"v","before":"1"}),
+            "invalid_request",
+        ),
+        ("projection", json!({}), "invalid_request"),
+        ("route", json!({"mode":"continue"}), "invalid_request"),
+        ("body", json!({}), "stale_binding"),
+    ] {
+        let mut invalid = request.clone();
+        invalid[key] = value;
+        let wire = raw_call(&conn, &invalid).await;
+        assert_eq!(wire["status"], "ok", "{invalid} -> {wire}");
+        assert_eq!(wire["body"]["method"], "host_exchange");
+        let data = &wire["body"]["data"];
+        assert_eq!(data["revision"], 4);
+        assert_eq!(data["op"], request["op"]);
+        assert_eq!(data["request_id"], request["request_id"]);
+        assert_eq!(data["error"]["code"], expected, "{invalid} -> {wire}");
+        assert!(data.get("projection").is_none() && data.get("result").is_none());
+    }
+    let mut describe = request;
+    describe["op"] = json!("host.describe");
+    describe["target"] = json!({});
+    let reply = raw_call(&conn, &describe).await;
+    assert_eq!(reply["body"]["data"]["revision"], 4);
+    assert_eq!(reply["body"]["data"]["result"]["hosts"], json!([]));
+    assert!(reply["body"]["data"].get("projection").is_none());
+    client.close().await;
+    server.dispose().await.unwrap();
+}
+
+#[tokio::test]
+async fn default_dialer_talks_to_an_r3_only_server_and_checks_selected_reply_revision() {
+    let server = Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .relay_mode(RelayMode::Disabled)
+        .bind()
+        .await
+        .unwrap();
+    let client = Gateway::bind(config(SecretKey::generate(), server.id()))
+        .await
+        .unwrap();
+    let handle = client.attach();
+    let legacy = async {
+        let conn = server.accept().await.unwrap().await.unwrap();
+        let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+        let hello: Value = receive(&mut rx).await;
+        assert_eq!(
+            hello,
+            json!({"revision":"1","required":["host_session_v1_r3"],"optional":["host_session_v1_r4"]})
+        );
+        send_frame(
+            &mut tx,
+            &json!({"status":"ok","body":["host_session_v1_r3"]}),
+        )
+        .await;
+        tx.finish().unwrap();
+        conn
+    };
+    let (peer, conn) = tokio::join!(handle.dial(server.addr()), legacy);
+    let peer = peer.unwrap();
+    assert_eq!(peer.session_revision(), 3);
+    for revision in [3, 4] {
+        let request = serde_json::from_value(json!({"revision":peer.session_revision(),
+            "op":"host.describe","request_id":"16727ac3-1e59-4e99-844b-000000000004",
+            "target":{},"body":{}}))
+        .unwrap();
+        let respond = async {
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            let x: Value = receive(&mut rx).await;
+            assert_eq!(x["revision"], 3);
+            let reply = json!({"status":"ok","body":{"method":"host_exchange","data":{
+                "revision":revision,"request_id":x["request_id"],"op":x["op"],
+                "result":{"hosts":[],"failures":[]}}}});
+            send_frame(&mut tx, &reply).await;
+            tx.finish().unwrap();
+        };
+        let (reply, ()) = tokio::join!(peer.exchange(request), respond);
+        if revision == 3 {
+            assert_eq!(reply.unwrap().unwrap()["revision"], 3);
+        } else {
+            assert_eq!(reply.unwrap_err().code, ErrorCode::InvalidRequest);
+        }
+    }
+    client.dispose().await.unwrap();
+    server.close().await;
 }
 
 fn error_code(reply: &Value) -> &str {
@@ -488,7 +640,16 @@ async fn rejects_old_hello_and_direct_calls_before_business_dispatch() {
     };
     let (_, rejection) = tokio::join!(attempt, h.accept());
     assert!(rejection.is_err());
-    let (conn, peer) = raw_link(&client, &h).await;
+    let (conn, peer) = raw_link(&client, &h, HelloOffer::with_r3()).await;
+    assert_eq!(peer.session_revision(), 3);
+    let unnegotiated = raw_call(
+        &conn,
+        &json!({"method":"host_exchange","revision":4,
+        "op":"host.describe","request_id":"16727ac3-1e59-4e99-844b-000000000005",
+        "target":{},"body":{}}),
+    )
+    .await;
+    assert_eq!(error_code(&unnegotiated), "unsupported_capability");
     let local = peer.local_core();
     for method in [
         "dsh_session",

@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use std::{path::Path, sync::Mutex};
 use tokio::time::{Instant, timeout_at};
 
+mod live;
 mod media;
+pub(super) use live::LiveCuts;
 
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(6);
 
@@ -193,6 +195,16 @@ fn restrict_tool_details(value: &mut Value) {
     let Some(fields) = value.as_object_mut() else {
         return;
     };
+    if fields.contains_key("tool")
+        || matches!(
+            fields.get("kind").and_then(Value::as_str),
+            Some("tool_execution" | "tool_call" | "tool_result")
+        )
+    {
+        fields.remove("text");
+        fields.remove("detail_ref");
+        fields.insert("availability".into(), json!("restricted"));
+    }
     if let Some(tool) = fields.get_mut("tool").and_then(Value::as_object_mut) {
         tool.retain(|key, _| {
             matches!(
@@ -201,7 +213,6 @@ fn restrict_tool_details(value: &mut Value) {
             )
         });
         tool.insert("arguments_state".into(), json!("restricted"));
-        fields.insert("availability".into(), json!("restricted"));
     }
     if let Some(payload) = fields.get_mut("payload") {
         restrict_tool_details(payload);
@@ -329,13 +340,21 @@ impl Runtime {
         })
         .await
     }
-    pub(super) async fn exchange(&self, state: &State, link: &Link, x: &Exchange) -> Value {
+    pub(super) async fn exchange(&self, state: &State, link: &Link, mut x: Exchange) -> Value {
         let route = Route {
             rt: self,
             state,
             link,
         };
-        match route.run(x).await {
+        // One canonical intent for admission, connector RPC, recovery and storage.
+        // Change the peer envelope only after verifying the original correlation.
+        let started = Instant::now();
+        if let Err(code) = route.check().await.and_then(|()| x.validate()) {
+            return x.reply(Err(code));
+        }
+        let revision = x.revision;
+        x.revision = 3;
+        let mut reply = match route.run(&x, started).await {
             Ok(v) if x.matches(&v) => v,
             Ok(_) => x.reply(Err(if x.is_mutation() {
                 "outcome_unknown"
@@ -343,11 +362,22 @@ impl Runtime {
                 "adaptation_incomplete"
             })),
             Err(e) => x.reply(Err(e)),
+        };
+        if revision == 4 {
+            x.revision = 4;
+            if let Some(result) = reply.get_mut("result") {
+                return x.reply(Ok(result.take()));
+            }
+            reply["revision"] = json!(4);
         }
+        reply
     }
 }
 
 impl Route<'_> {
+    fn r4(&self) -> bool {
+        self.link.session_revision() == 4
+    }
     async fn check(&self) -> R<()> {
         if !self
             .state
@@ -671,10 +701,7 @@ impl Route<'_> {
             None=>json!({"found":true,"receipt":{"receipt_id":id,"state":"outcome_unknown","effect":"unknown"}}),
         })))
     }
-    async fn run(&self, x: &Exchange) -> R<Value> {
-        let started = Instant::now();
-        self.check().await?;
-        x.validate()?;
+    async fn run(&self, x: &Exchange, started: Instant) -> R<Value> {
         let peer = self.link.requester.clone();
         let remote = self.link.conn.remote_id();
         let op = x.op.as_str();
@@ -898,6 +925,11 @@ impl Route<'_> {
         }
         let show_tools = bound.as_ref().is_some_and(|b| b.mode == "continue")
             && conn.permits(remote, w, true, false);
+        if self.r4() && op == "live.pull" {
+            self.link
+                .live
+                .check(x, bound.as_ref().ok_or("stale_binding")?, &conn, show_tools)?;
+        }
         let mut reply = match op {
             "catalog.list" | "catalog.search" if executor => {
                 let Output::Catalog(c) = self
@@ -1002,7 +1034,7 @@ impl Route<'_> {
                 x.reply(Ok(value))
             }
             "sync.pull" | "sync.ack" | "history.page" | "sync.snapshot" => {
-                let b = bound.unwrap();
+                let b = bound.clone().ok_or("stale_binding")?;
                 self.history(&conn, x, b, local, show_tools).await?
             }
             _ => {
@@ -1132,12 +1164,42 @@ impl Route<'_> {
         {
             restrict_tool_details(result);
         }
-        if !x.matches(&reply) {
+        let projected = self.r4()
+            && matches!(
+                op,
+                "history.page" | "sync.pull" | "live.baseline" | "live.pull"
+            );
+        let valid = if projected {
+            x.matches_for_projection(&reply)
+        } else {
+            x.matches(&reply)
+        };
+        if !valid {
             return Err(if x.is_mutation() {
                 "outcome_unknown"
             } else {
                 "adaptation_incomplete"
             });
+        }
+        if projected && let Some(result) = reply.get("result") {
+            let initial = bound.as_ref().ok_or("stale_binding")?;
+            let current = self.binding(t).await?;
+            self.current(h, &conn)?;
+            if !self.connection(h)?.permits(remote, w, show_tools, false) {
+                return Err("grant_denied");
+            }
+            if matches!(op, "live.baseline" | "live.pull") {
+                if current.view != initial.view {
+                    return Err("stale_cursor");
+                }
+                self.link
+                    .live
+                    .accept(x, &current, &conn, show_tools, result)?;
+            } else if result["view_id"] != current.view
+                || result["resync_required"] != true && initial.view != current.view
+            {
+                return Err("stale_cursor");
+            }
         }
         if x.is_mutation() {
             if let Some(r) = reply["result"].get("receipt")
@@ -1290,11 +1352,32 @@ impl Route<'_> {
                     }
                     return Ok(v);
                 }
+                if self.r4()
+                    && (v.get("error").is_some() || v.as_object().is_none_or(|o| o.len() != 4))
+                {
+                    return Err("adaptation_incomplete");
+                }
                 let r = v
                     .get_mut("result")
                     .filter(|r| r.is_object())
                     .ok_or("adaptation_incomplete")?;
+                // A private reset has only reason and head in addition to its
+                // flag. Validate before changing the durable view or checkpoint.
+                if self.r4() && r.as_object().is_none_or(|o| o.len() != 3) {
+                    return Err("adaptation_incomplete");
+                }
                 if r["resync_required"] == true {
+                    if self.r4()
+                        && (!r["head"]
+                            .as_str()
+                            .is_some_and(rovewire_protocol::exchange::id)
+                            || !matches!(
+                                r["reason"].as_str(),
+                                Some("external_append" | "history_reverted" | "cursor_expired")
+                            ))
+                    {
+                        return Err("adaptation_incomplete");
+                    }
                     let (peer, reason) = (self.link.requester.clone(), s(r, "reason"));
                     let next = self.rt.db(move |j| j.reset(&peer, &b, &reason)).await?;
                     return Ok(x.reply(Ok(json!({"resync_required":true,"reason":r["reason"],"view_id":next.view,"head":r["head"],"restart":"history.page"}))));
@@ -1305,6 +1388,15 @@ impl Route<'_> {
                     return Err("adaptation_incomplete");
                 };
                 if records.len() > 256 || next.is_null() {
+                    return Err("adaptation_incomplete");
+                }
+                if self.r4()
+                    && records.iter().any(|row| {
+                        row.get("session_id").is_some_and(|id| id != &b.session)
+                            || row.get("binding_id").is_some_and(|id| id != &b.binding)
+                            || row.get("view_id").is_some_and(|id| id != &b.view)
+                    })
+                {
                     return Err("adaptation_incomplete");
                 }
                 if !show_tools {

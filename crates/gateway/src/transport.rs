@@ -40,7 +40,7 @@ mod exchange;
 pub(crate) mod stream_isolation;
 #[cfg(feature = "node-core")]
 pub use control::HostControl;
-use rovewire_protocol::exchange::{CAPABILITY, Exchange};
+use rovewire_protocol::exchange::{CAPABILITY, CAPABILITY_R4, Exchange, error_reply};
 const MAX_LINKS: usize = 16;
 const MAX_CALLS_PER_DIRECTION: usize = 8;
 pub(crate) const DEFAULT_DEADLINE: Duration = Duration::from_secs(30);
@@ -354,9 +354,7 @@ impl GatewayHandle {
         deadline(self.0.deadline, async {
             let conn = incoming.await.map_err(|_| GatewayError::disconnected())?;
             let authenticated = self.0.allowed_peers.contains(&conn.remote_id());
-            // Installation failures are reported individually after peer authentication.
-            let r3 = authenticated;
-            match accept_negotiate(&conn, authenticated, r3).await {
+            match accept_negotiate(&conn, authenticated).await {
                 Ok(selected) => Ok(self.serve(conn, selected, slot)),
                 Err(error) => {
                     close(&conn);
@@ -375,6 +373,8 @@ impl GatewayHandle {
             requester: conn.remote_id().to_string(),
             conn,
             selected,
+            #[cfg(feature = "node-core")]
+            live: Default::default(),
             outgoing: Semaphore::new(MAX_CALLS_PER_DIRECTION),
             #[cfg(feature = "node-core")]
             windows: Arc::new(Windows::default()),
@@ -392,10 +392,18 @@ struct Link {
     #[cfg(feature = "node-core")]
     requester: String,
     selected: Vec<String>,
+    #[cfg(feature = "node-core")]
+    live: exchange::LiveCuts,
     outgoing: Semaphore,
     #[cfg(feature = "node-core")]
     windows: Arc<Windows>,
     deadline: Duration,
+}
+
+impl Link {
+    fn session_revision(&self) -> u8 {
+        crate::api::session_revision(&self.selected)
+    }
 }
 
 /// Both sides of a negotiated link can open a request stream.
@@ -409,6 +417,11 @@ impl Peer {
 
     pub fn capabilities(&self) -> &[String] {
         &self.0.selected
+    }
+
+    /// Revision for every host_exchange on this link, in either direction.
+    pub fn session_revision(&self) -> u8 {
+        self.0.session_revision()
     }
 
     /// Operation errors remain structured and are distinct from transport errors.
@@ -485,8 +498,10 @@ async fn dial_negotiate(
     let reply: Reply<Vec<String>> = read_message(&mut receive, MAX_HELLO_BYTES).await?;
     let selected = reply.into_result()?;
     let names: Vec<_> = selected.iter().map(String::as_str).collect();
-    let expected = select(decode::<Hello>(&body)?, &names)?;
-    if expected == selected && names.contains(&CAPABILITY) {
+    let hello = decode::<Hello>(&body)?;
+    let requires_r3 = hello.requires(CAPABILITY);
+    let expected = select(hello, &names)?;
+    if requires_r3 && expected == selected && names.contains(&CAPABILITY) {
         Ok(selected)
     } else {
         Err(GatewayError::new(
@@ -499,8 +514,6 @@ async fn dial_negotiate(
 async fn accept_negotiate(
     conn: &Connection,
     authenticated: bool,
-
-    r3: bool,
 ) -> Result<Vec<String>, GatewayError> {
     let (mut send, mut receive) = conn
         .accept_bi()
@@ -509,13 +522,13 @@ async fn accept_negotiate(
     let hello = read_message::<Hello>(&mut receive, MAX_HELLO_BYTES).await;
     let result = if authenticated {
         hello.and_then(|hello| {
-            if !hello.offers(CAPABILITY) || !r3 {
+            if !hello.requires(CAPABILITY) {
                 return Err(GatewayError::new(
                     ErrorCode::UnsupportedCapability,
                     CAPABILITY,
                 ));
             }
-            select(hello, &[CAPABILITY])
+            select(hello, &[CAPABILITY, CAPABILITY_R4])
         })
     } else {
         Err(GatewayError::authentication())
@@ -598,6 +611,17 @@ fn request_deadline(link: &Link, request: &ApiRequest) -> Duration {
     link.deadline
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Incoming {
+    Call(ApiRequest),
+    Malformed {
+        method: String,
+        request_id: String,
+        op: String,
+    },
+}
+
 async fn serve_call(
     link: Arc<Link>,
     state: Arc<State>,
@@ -607,18 +631,48 @@ async fn serve_call(
     let request = deadline(
         link.deadline,
         crate::wire::read_checked(&mut receive, MAX_REQUEST_BYTES, |r| {
-            matches!(r, ApiRequest::HostExchange(_))
+            !matches!(r, Incoming::Call(ApiRequest::FileTransfer { .. }))
         }),
     )
     .await;
     let result = match request {
-        Ok(request) => {
-            deadline(
+        Ok(Incoming::Call(request)) => {
+            let correlation = match &request {
+                ApiRequest::HostExchange(x) if link.session_revision() == 4 => {
+                    Some((x.op.clone(), x.request_id.clone(), x.is_mutation()))
+                }
+                _ => None,
+            };
+            let result = deadline(
                 request_deadline(&link, &request),
                 dispatch(&link, &state, request),
             )
-            .await
+            .await;
+            if let Err(error) = &result
+                && let Some((op, id, mutation)) = correlation
+            {
+                let code = match error.code {
+                    _ if mutation => "outcome_unknown",
+                    ErrorCode::Timeout => "timeout",
+                    ErrorCode::PayloadTooLarge => "payload_too_large",
+                    _ => "gateway_unavailable",
+                };
+                exchange_reply(error_reply(4, &op, &id, code))
+            } else {
+                result
+            }
         }
+        Ok(Incoming::Malformed {
+            method,
+            request_id,
+            op,
+        }) if method == "host_exchange" && link.session_revision() == 4 => {
+            exchange_reply(error_reply(4, &op, &request_id, "invalid_request"))
+        }
+        Ok(Incoming::Malformed { .. }) => Err(GatewayError::new(
+            ErrorCode::InvalidRequest,
+            "invalid JSON message",
+        )),
         Err(error) if error.code == ErrorCode::Disconnected => return,
         Err(error) => Err(error),
     };
@@ -642,28 +696,52 @@ async fn dispatch(
     state: &State,
     request: ApiRequest,
 ) -> Result<EncodedReply, GatewayError> {
-    request.check_capabilities(&link.selected)?;
-    {
-        #[cfg(feature = "node-core")]
-        if let Some(rt) = &state.r3 {
-            let response = match request {
-                ApiRequest::HostExchange(x) => {
-                    ApiResponse::HostExchange(rt.exchange(state, link, &x).await)
-                }
-                ApiRequest::FileTransfer { op, body } => ApiResponse::FileTransfer(
-                    rt.file(state, link, op, body)
-                        .await
-                        .map_err(|e| GatewayError::new(ErrorCode::InvalidRequest, e))?,
-                ),
-            };
-            return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
+    if let Err(error) = request.check_capabilities(&link.selected) {
+        if let ApiRequest::HostExchange(x) = &request
+            && link.session_revision() == 4
+        {
+            return exchange_reply(error_reply(
+                4,
+                &x.op,
+                &x.request_id,
+                "unsupported_capability",
+            ));
         }
-
-        Err(GatewayError::new(
-            ErrorCode::UnsupportedCapability,
-            CAPABILITY,
-        ))
+        return Err(error);
     }
+    #[cfg(feature = "node-core")]
+    if let Some(rt) = &state.r3 {
+        let response = match request {
+            ApiRequest::HostExchange(x) => {
+                ApiResponse::HostExchange(rt.exchange(state, link, *x).await)
+            }
+            ApiRequest::FileTransfer { op, body } => ApiResponse::FileTransfer(
+                rt.file(state, link, op, body)
+                    .await
+                    .map_err(|e| GatewayError::new(ErrorCode::InvalidRequest, e))?,
+            ),
+        };
+        return encode(&Reply::Ok(response), MAX_RESPONSE_BYTES).map(EncodedReply::plain);
+    }
+    #[cfg(not(feature = "node-core"))]
+    let _ = state;
+    if let ApiRequest::HostExchange(x) = request
+        && x.revision == 4
+    {
+        return exchange_reply(x.reply(Err("unsupported_capability")));
+    }
+    Err(GatewayError::new(
+        ErrorCode::UnsupportedCapability,
+        CAPABILITY,
+    ))
+}
+
+fn exchange_reply(data: serde_json::Value) -> Result<EncodedReply, GatewayError> {
+    encode(
+        &Reply::Ok(ApiResponse::HostExchange(data)),
+        MAX_RESPONSE_BYTES,
+    )
+    .map(EncodedReply::plain)
 }
 
 async fn send_message(send: &mut SendStream, body: &[u8]) -> Result<(), GatewayError> {

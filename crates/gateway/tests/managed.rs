@@ -1,5 +1,5 @@
 #![cfg(feature = "node-core")]
-//! Owner pipe -> private fake adapter -> authenticated R3 peer. All data and
+//! Owner pipe -> private R3 fixture -> authenticated Gateway peer. All data and
 //! installation paths are synthetic. No native agent or account is required.
 use rovewire_core::exchange::Journal;
 use rovewire_gateway::{
@@ -167,7 +167,7 @@ impl Harness {
         pre: Value,
     ) -> Result<Value, Value> {
         let request = Exchange {
-            revision: 3,
+            revision: self.peer.session_revision(),
             request_id: format!("16727ac3-1e59-4e99-844b-{id:012}"),
             op: op.into(),
             target: target.clone(),
@@ -684,6 +684,12 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
         assert!(item["tool"].get("output").is_none());
     };
     redacted(h.read(8, "history.page", &reader, json!({})).await);
+    let baseline = h.read(32, "live.baseline", &writer, json!({})).await;
+    let pull = json!({"epoch":baseline["epoch"],"after":baseline["after"]});
+    assert_eq!(
+        h.read(33, "live.pull", &writer, pull.clone()).await["next"],
+        "0"
+    );
     let downgrade = update(agent, &slot, json!([h.grant(false)]));
     let narrowed = h.command(downgrade).await;
     assert_eq!(narrowed["chat_ready"], false);
@@ -725,6 +731,17 @@ async fn state_kinds_follow_binding_mode_and_live_workspace_grants() {
 
     let restored = h.command(update(agent, &narrowed, json!([writable]))).await;
     assert_eq!(restored["chat_ready"], true);
+    // The native epoch survived, but the authorization generation did not.
+    let stale = h
+        .exchange(34, "live.pull", &writer, pull.clone(), Value::Null)
+        .await
+        .unwrap_err();
+    assert_eq!(stale["code"], "stale_cursor");
+    assert_eq!(
+        h.read(35, "live.baseline", &writer, json!({})).await,
+        baseline
+    );
+    assert_eq!(h.read(36, "live.pull", &writer, pull).await["next"], "0");
     let state = h
         .read(
             30,
