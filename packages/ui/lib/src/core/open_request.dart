@@ -58,6 +58,7 @@ class OpenRequests {
     final scope = target.localKey(directory.status);
     final key = identity([
       instance,
+      target.hostRef,
       scope,
       operation,
       mode,

@@ -103,6 +103,7 @@ String writeView(String scope, String instance, SessionSnapshot s) => recordKey(
   identity([
     scope,
     instance,
+    s.target.hostRef,
     s.key,
     string(s.value['bindingId']),
     s.target.sessionId,

@@ -125,23 +125,57 @@ class SessionTarget {
         objects(peer['workspaces']).any((r) => r['id'] == shareId);
   }
 
-  String localKey(Json status) {
+  Json? _installation(Json status) {
     final installations =
         objects(object(status['connections'])['installations']).where(
           (v) =>
               v['agent'] == host &&
               (v['selected'] == true || v['connected'] == true),
         );
-    final installation = installations.length == 1
-        ? string(installations.single['id'])
-        : '';
+    return installations.length == 1 ? installations.single : null;
+  }
+
+  // Managed registrations get a new hostRef on every launch. Only a
+  // persisted native history on one selected installation survives it.
+  bool _managedHistory(Json? source) =>
+      !remote &&
+      handle.isNotEmpty &&
+      source?['selected'] == true &&
+      source?['enabled'] == true &&
+      source?['missing'] != true &&
+      source?['ignored'] != true &&
+      string(source?['id']).isNotEmpty;
+
+  SessionTarget forRestore(Json status) {
+    final source = _installation(status);
+    final live = object(object(status['agents'])[host]);
+    final ref = string(live['hostRef']);
+    if (!_managedHistory(source) ||
+        source?['connected'] != true ||
+        live['connected'] != true ||
+        ref.isEmpty ||
+        ref == hostRef)
+      return this;
+    // Never re-use the previous process's binding or session id.
+    return SessionTarget({
+      'host': host,
+      'hostRef': ref,
+      'workspaceId': workspaceId,
+      'nativeHandle': handle,
+      'mode': readOnly ? 'read' : 'continue',
+    });
+  }
+
+  String localKey(Json status) {
+    final source = _installation(status);
+    final installation = string(source?['id']);
     final local = string(object(object(status['lan'])['local'])['id']);
     return identity([
       local,
       deviceId,
       shareId,
       host,
-      hostRef,
+      _managedHistory(source) ? 'managed' : hostRef,
       installation,
       workspaceId,
       handle.isEmpty ? 'session' : 'history',

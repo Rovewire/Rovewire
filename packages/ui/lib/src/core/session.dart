@@ -243,7 +243,11 @@ class SessionController extends ChangeNotifier {
       }
     }
     if (!_valid(revision) || saved == null || saved.isEmpty) return;
-    final target = SessionTarget(saved);
+    final address = SessionTarget(saved);
+    final target =
+        saved['scope'] == recordKey('scope', address.localKey(directory.status))
+        ? address.forRestore(directory.status)
+        : address;
     // Keep only the pointer through an incomplete local inventory. The
     // content and editor stay detached until all normal grant checks pass.
     if (!target.remote &&

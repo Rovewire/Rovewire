@@ -679,6 +679,106 @@ void main() {
     },
   );
 
+  for (final scenario in [
+    'restart',
+    'app restart',
+    'replaced',
+    'revoked',
+    'different native history',
+    'ambiguous installation',
+    'stale reply',
+  ]) {
+    testWidgets('local registration changes on $scenario', (t) async {
+      final installation = <String, dynamic>{
+        'id': 'pi-original',
+        'agent': 'pi',
+        'selected': true,
+        'enabled': true,
+        'connected': true,
+      };
+      final managed = [installation];
+      hub.status['connections'] = {
+        'installations': managed,
+        'directories': [
+          {'id': 'workspace-a'},
+        ],
+      };
+      await desk.run(t);
+      desk.edit('已确认工作区的草稿');
+      await s.editors.flush();
+      final original = s.current!.target;
+      final scope = s.scope;
+      final restart = scenario == 'app restart';
+      if (restart) {
+        desk.dispose();
+        desk = Desk(hub, store);
+        s = desk.session;
+        hub.status['instance'] = 'after-launch';
+      } else {
+        hub.status['gateway'] = {'state': 'starting'};
+        hub.emit('status.changed', hub.status);
+        await t.pump();
+        expect(s.current, isNull);
+        expect(s.editor, isNull);
+      }
+      if (scenario == 'replaced') installation['id'] = 'other';
+      if (scenario == 'revoked')
+        hub.status['connections']['directories'] = <Json>[];
+      if (scenario == 'ambiguous installation') {
+        managed.add({...installation, 'id': 'dual'});
+      }
+      hub.status['gateway'] = {'state': 'ready'};
+      hub.status['agents']['pi']['hostRef'] = 'after';
+      hub.catalog['hosts']['pi']['hostRef'] = 'after';
+      hub.catalog['workspaces'][0]['hostRef'] = 'after';
+      for (final item in hub.rows) {
+        item['hostRef'] = 'after';
+      }
+      final row = hub.rows.first;
+      row.remove('boundKey');
+      row.remove('sessionId');
+      if (scenario == 'different native history') row['nativeHandle'] = 'new';
+      hub.handle = (r) {
+        if (r.endpoint != Endpoint.bind) return null;
+        final rebound = hub.snapshots['rebound'] = <String, dynamic>{
+          ...hub.snapshots['binding-a']!,
+          'hostRef': scenario == 'stale reply' ? original.hostRef : 'after',
+          'key': 'rebound',
+          'bindingId': 'rebound',
+          'sessionId': 'session-after',
+        };
+        return {'session': rebound};
+      };
+      if (restart) {
+        await desk.directory.connect();
+      } else {
+        hub.emit('status.changed', hub.status);
+      }
+      await t.pump();
+      final restored = restart || scenario == 'restart';
+      if (restored) {
+        final request = hub.requests.singleWhere(
+          (r) => r.endpoint == Endpoint.bind,
+        );
+        expect(request.body['nativeHandle'], original.handle);
+        expect(request.body['workspaceId'], original.workspaceId);
+        expect(s.current?.target.hostRef, 'after', reason: s.message);
+        expect(s.current?.target.key, 'rebound');
+        expect(original.trustedBy(hub.status), isFalse);
+        expect(s.scope, scope);
+        expect(s.editor?.text, '已确认工作区的草稿');
+      } else {
+        expect(s.current, isNull);
+        expect(s.editor, isNull);
+      }
+      expect(
+        hub.requests.where((r) => r.endpoint == Endpoint.bind),
+        hasLength(restored || scenario == 'stale reply' ? 1 : 0),
+      );
+      expect(hub.count('submit'), 0);
+    });
+  }
+
   for (final outcome in ['same', 'replaced', 'revoked', 'leave']) {
     testWidgets(
       'gateway recovery rechecks the saved installation and grants: $outcome',
