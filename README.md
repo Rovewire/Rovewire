@@ -12,7 +12,10 @@ The original reference workflow is a remote project test run. One peer offers it
 ## Install Rovewire on Windows
 
 1. Download the **Windows x64 setup EXE** from the [desktop releases](https://github.com/Rovewire/Rovewire/releases).
-   Check the SHA-256 shown in that release's notes if you want to verify your download.
+   The installer includes the desktop runtime. You can install offline.
+   Windows may display **Unknown publisher**. Check the release's SHA-256 or
+   [verify the build provenance](scripts/distribution/README.md#verify-an-official-installer)
+   before running it.
 2. Run the installer and choose a folder. If you used a ZIP release, select
    the folder containing the original `Rovewire.exe`, or pick an empty folder.
    Both choices keep your existing settings and connections.
@@ -24,7 +27,10 @@ The original reference workflow is a remote project test run. One peer offers it
 
 Rovewire opens a desktop window. Closing it can keep your tasks running
 in the system tray. To stop the service before updating or uninstalling,
-right-click the Rovewire tray icon and choose **Exit**.
+right-click the Rovewire tray icon and choose **Exit**. Minimizing keeps the
+window on the taskbar. Use **Settings → Messages and notifications**
+(设置 → 消息与通知) to choose whether to receive a notification when an Agent
+finishes a turn. The default is to notify only when Rovewire is in the background.
 The next installer shows the current and new versions and remembers your
 folder. You can change it during an upgrade. Running the same version
 again repairs the installation.
@@ -40,12 +46,12 @@ It runs separately with its own settings and drafts.
 
 ## Installing adapters
 
-The Windows app checks the [latest signed index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json) on first connection.
-It verifies the selected archive before starting the adapter. If the index is unavailable,
-retry or import the matching official ZIP offline. If the desktop build does
-not include that adapter in its catalog, place the signed `index.json` from
-the same release beside the ZIP before selecting it. Later updates require
-an explicit request.
+The Windows installer includes the matching adapter packages. Install your
+Agent separately, then select **Connect** to use the verified bundled
+adapter offline. For a manual import, choose the official Windows x64 ZIP
+and keep its release's signed `index.json` beside it. Rovewire checks the
+[update index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json)
+when online and installs updates only on request.
 
 ## Connect two desktop workbenches
 

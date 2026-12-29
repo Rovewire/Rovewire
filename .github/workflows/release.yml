@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: rovewire-release
@@ -76,6 +78,10 @@ jobs:
           DRY_RUN=$(grep '^dry_run=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
           RELEASE_VERSION=$(grep '^release_version=' "$GITHUB_OUTPUT" | tail -n1 | cut -d= -f2)
           if [ "$DRY_RUN" = "false" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$GITHUB_SHA" != "$(git rev-parse HEAD)" ]; then
+              echo "Publish the checked-out main commit only" >&2
+              exit 1
+            fi
             if git ls-remote --exit-code --tags origin "refs/tags/v$RELEASE_VERSION" >/dev/null 2>&1; then
               echo "Tag v$RELEASE_VERSION already exists on origin" >&2
               exit 1
@@ -337,6 +343,14 @@ jobs:
           archive: false
           if-no-files-found: error
 
+      - name: Attest the verified Windows installer
+        if: steps.version.outputs.dry_run == 'false'
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ steps.assets.outputs.installer_path }}
+          create-storage-record: false
+
       - name: Create draft GitHub Release
         if: steps.version.outputs.dry_run == 'false'
         shell: pwsh
@@ -360,6 +374,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
           INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
           METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
+          BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
@@ -371,6 +386,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Draft release lookup failed' }
           node scripts/distribution/build-release-manifest.mjs --metadata-dir $env:METADATA_DIR --verify-dir $verifyDir --draft $draft
           if ($LASTEXITCODE) { throw 'Draft release verification failed' }
+          $download = Join-Path $verifyDir ([IO.Path]::GetFileName($env:INSTALLER_PATH))
+          $workflow = "$env:GITHUB_REPOSITORY/.github/workflows/release.yml"
+          gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners
+          if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }
 
       - name: Publish verified release
         if: steps.version.outputs.dry_run == 'false'

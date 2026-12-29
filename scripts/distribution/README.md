@@ -10,11 +10,35 @@ both Rovewire.exe and RovewireWindow.exe against the full release version.
 After updating the adapter lock and catalog, rebuild both executables before
 packaging. A matching base version alone cannot identify the release.
 
+## Verify an official installer
+
+Windows can show **Unknown publisher**. Rovewire does not require a paid
+Windows publisher certificate. The release workflow records the exact
+installer digest and signs its build provenance using GitHub Actions.
+These checks leave Windows protection settings unchanged. An administrator
+can still restrict installation on a managed device.
+
+For a manual check, compare `Get-FileHash -Algorithm SHA256 <installer>` with
+the SHA-256 in the release notes. To verify the source as well, set
+`$installer` to the downloaded file and `$commit` to the full commit ID for
+the release tag. Run the following command with a current GitHub CLI.
+
+```powershell
+gh attestation verify $installer --repo Rovewire/Rovewire --signer-workflow Rovewire/Rovewire/.github/workflows/release.yml --source-ref refs/heads/main --source-digest $commit --deny-self-hosted-runners
+```
+
+For [offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline),
+obtain the attestation bundle, trusted roots and commit ID on a trusted
+connected computer first. Add `--bundle <bundle> --custom-trusted-root <roots>`
+to the command above. Stop if a check fails. Setup itself runs offline
+and does not invoke GitHub CLI. Only published desktop installers built by
+this workflow have this provenance. Dry runs and local packages do not.
+
 ## Build locally
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
 x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
-dumpbin, Flutter 3.50.2 and the locked integration ZIP. Set CARGO_TARGET_DIR to a writable
+dumpbin, Flutter 3.50.2 and the GitHub CLI. Set CARGO_TARGET_DIR to a writable
 build directory outside the checkout. Use an x64 developer shell and a fresh
 local Windows directory for each output. The build uses the portable
 [Inno Setup](https://jrsoftware.org/isinfo.php) 7.1.1 compiler. Its bootstrap
@@ -36,11 +60,21 @@ supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nod
 with its original line endings. No npm install or network access during
 staging is required. Cargo needs its locked dependencies available.
 
+Download the paired release once, before offline staging. Keep the integration
+ZIP, catalog, signed index and all Windows x64 adapter ZIPs in a new directory.
+The packager rejects missing or extra files. Store license files, checksums and
+build outputs elsewhere.
+
 ```powershell
 $env:CARGO_TARGET_DIR = 'D:\build\rust'
 $node = 'C:\Program Files\nodejs\node.exe'
 $version = (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version
-$integration = "D:\inputs\rovewire-integration-v$version.zip"
+$inputs = Join-Path 'D:\inputs' "adapters-$version"
+New-Item -ItemType Directory -Path $inputs -ErrorAction Stop | Out-Null
+$asset = "rovewire-integration-v$version.zip"
+gh release download "v$version" --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern index.json --pattern $asset --pattern "*-windows-x64-v$version.zip" --dir $inputs
+if ($LASTEXITCODE) { throw 'Could not download paired adapters' }
+$integration = Join-Path $inputs $asset
 $out = 'D:\build\payload'
 $dumpbin = (Get-Command dumpbin.exe).Source
 $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -AsArray -Compress (Resolve-Path apps/desktop/shared/update-public-keys/adapter-index-public.pem).ProviderPath
@@ -154,10 +188,10 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
 - `dry_run` (boolean, default `true`): when `true`, the workflow builds,
-  verifies, generates English notes and a local manifest, and uploads just
+  verifies, generates release notes and a local manifest, and uploads just
   `Rovewire-<release_version>-windows-amd64-setup.exe` as a direct artifact. It
   creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
-  only for a real production release.
+  only for a production release from the checked-out commit on `main`.
 
 ### Release environment and approval
 

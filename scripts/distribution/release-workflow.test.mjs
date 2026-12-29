@@ -58,3 +58,24 @@ test('dry runs upload the raw installer and publishing requires a verified singl
   assert(steps.indexOf(create) < steps.indexOf(verify));
   assert(steps.indexOf(verify) < steps.indexOf(publish));
 });
+
+test('only a main build with matching provenance on the downloaded installer can publish', () => {
+  const preflight = stepContaining('Publish the checked-out main commit only');
+  assert(preflight.includes('"$GITHUB_REF" != "refs/heads/main"'));
+  assert(preflight.includes('"$GITHUB_SHA" != "$(git rev-parse HEAD)"'));
+  const attest = stepContaining('uses: actions/attest@');
+  assert.match(attest, /uses: actions\/attest@[0-9a-f]{40} /);
+  assert.match(attest, /if: steps.version.outputs.dry_run == 'false'/);
+  assert(attest.includes('subject-path: ${{ steps.assets.outputs.installer_path }}'));
+  assert.match(workflow, /^  id-token: write$/m);
+  assert.match(workflow, /^  attestations: write$/m);
+  assert(steps.indexOf(stepContaining('Release installer verification failed')) < steps.indexOf(attest));
+  assert(steps.indexOf(attest) < steps.indexOf(stepContaining('gh release create ')));
+  const verify = stepContaining('gh attestation verify ');
+  assert.equal(verify,stepContaining('gh release download $tag '));
+  assert(verify.includes('BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}'));
+  assert(verify.includes('$download = Join-Path $verifyDir ([IO.Path]::GetFileName($env:INSTALLER_PATH))'));
+  assert(verify.includes('"$env:GITHUB_REPOSITORY/.github/workflows/release.yml"'));
+  assert(verify.includes('gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners'));
+  assert(verify.indexOf('gh attestation verify ') < verify.indexOf("if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }"));
+});
