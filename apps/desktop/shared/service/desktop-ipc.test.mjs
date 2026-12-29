@@ -6,7 +6,7 @@ import { openOwner } from './desktop-ipc.mjs';
 const unavailable = {code:'gateway_unavailable'};
 const status = {op:'host.status',agent_id:'pi'};
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, startupSignal) {
   t.mock.timers.enable({apis:['setTimeout']});
   const lost = t.mock.fn(), signals = [];
   const pipe = () => Object.assign(new EventEmitter(), {destroy:t.mock.fn()});
@@ -15,7 +15,7 @@ function fixture(t, overrides = {}) {
     stdin:Object.assign(pipe(), {end:t.mock.fn(), write:t.mock.fn()}),
     kill(signal) { signals.push(signal); return true; },
   }, overrides);
-  const opening = openOwner('gateway','config','.',{},lost,() => child);
+  const opening = openOwner('gateway','config','.',{},lost,{spawnChild:() => child,startupSignal});
   function reply(value) {
     const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4);
     header.writeUInt32BE(bytes.length);
@@ -191,4 +191,31 @@ test('only the in-flight registration is cancelled and a late success still supp
   const closed=owner.close();
   child.emit('exit',0);
   await closed;
+});
+
+test('shutdown cancels an unready owner and waits for its exit without reporting a lost gateway',async t => {
+  const startup = new AbortController();
+  const {child,opening,signals,lost} = fixture(t,{},startup.signal);
+  const rejected = assert.rejects(opening,unavailable);
+  startup.abort();
+  assert.deepEqual(signals,['SIGTERM']);
+  child.emit('exit',1);
+  await rejected;
+  assert.equal(lost.mock.callCount(),0);
+  t.mock.timers.tick(100000);
+  assert.deepEqual(signals,['SIGTERM']);
+});
+
+test('after readiness only owner.close drains the managed channel',async t => {
+  const startup = new AbortController();
+  const {ready,signals,child,lost} = fixture(t,{},startup.signal);
+  const owner = await ready();
+  startup.abort();
+  assert.equal(child.stdin.end.mock.callCount(),0);
+  const stopped = owner.close();
+  assert.equal(child.stdin.end.mock.callCount(),1);
+  child.emit('exit',0);
+  await stopped;
+  assert.deepEqual(signals,[]);
+  assert.equal(lost.mock.callCount(),0);
 });

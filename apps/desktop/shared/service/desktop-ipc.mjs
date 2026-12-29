@@ -142,7 +142,8 @@ const failure = code => Object.assign(Error(code),{code});
 
 // The bridge handles public exchanges. Only this private pair of pipes can
 // mutate managed hosts. A lost frame invalidates the entire owner connection.
-export async function openOwner(gateway, config, cwd, env, lost, spawnChild = spawn) {
+export async function openOwner(gateway, config, cwd, env, lost, {spawnChild = spawn, startupSignal} = {}) {
+  if (startupSignal?.aborted) throw failure('cancelled');
   const child = spawnChild(gateway,[config,'--owned'],{cwd,env,windowsHide:true,stdio:['pipe','pipe','ignore']});
   let buffer = Buffer.alloc(0), serial = 0, ready = false, closed = false;
   const pending = new Map();
@@ -265,13 +266,19 @@ export async function openOwner(gateway, config, cwd, env, lost, spawnChild = sp
     }
   }
   if (!child.stdin || !child.stdout) disconnected();
+  const cancelStartup = () => stop(false);
+  startupSignal?.addEventListener('abort',cancelStartup,{once:true});
   try {
+    if (startupSignal?.aborted) throw failure('cancelled');
     await exchange();
     if (closed) throw failure('gateway_unavailable');
     ready = true;
   } catch (error) {
-    stop(false);
+    const released = stop(false);
+    if (startupSignal?.aborted) await released;
     throw error;
+  } finally {
+    startupSignal?.removeEventListener('abort',cancelStartup);
   }
   return {command:exchange, close:() => stop(false)};
 }

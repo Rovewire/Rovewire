@@ -27,7 +27,8 @@ import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
 const claudeEnvironment = takeClaudeEnvironment();
-let manager, owner, promotion, desktop, verifyHost, originUrl, starting, lan, windowData, siteAsset;
+const shutdown = new AbortController();
+let manager, owner, desktop, verifyHost, originUrl, starting, lan, windowData, siteAsset;
 const names = Object.keys(labels);
 const state = { pid: process.pid, instance: randomUUID(), ready: false, gateway: {state:'starting', protocol_revision:3}, model, ...Object.fromEntries(names.map(h => [h,{}])) };
 for (const h of names) {
@@ -234,38 +235,36 @@ async function start(prepared) {
       },
     });
     transport=link;
-    const hello = await link.connect();
+    const hello = await link.connect({signal:shutdown.signal});
     state.gateway.protocol_revision = sessionRevision(hello, api);
     validRequest = input => input?.revision === 4
       ? state.gateway.protocol_revision === 4 && api.validR4Request(input)
       : validLegacy(input);
     await hub.describe();
   }
-  await connect(false);
-  // Empty installations retain the original bridge lifecycle. Promote once,
-  // before the first registration, while no managed sessions exist.
-  async function promote() {
-    await transport.close();
+  if (!desktop?.invoke) {
+    await connect(false);
+  } else {
+    // The desktop owns the control channel from the first handshake. A
+    // bridge-owned Gateway cannot be promoted without dropping the link.
     const env={...process.env,HOME:layout.nativeHome,USERPROFILE:layout.nativeHome};
     owner=await openOwner(gateway,config,gatewayDir,env,()=>{
       gatewayError({code:'gateway_unavailable'});
-    });
-    await connect(true);
-  }
-  if (desktop?.invoke) {
+    },{startupSignal:shutdown.signal});
+    try {
+      if (closing) return;
+      await connect(true);
+    } catch (error) {
+      await transport?.close().catch(()=>{});
+      await owner.close().catch(()=>{});
+      throw error;
+    }
+    if (closing || state.startupFailed) return;
     manager=new ManagedConnections({dir:root,desktop,identity,hub,
-      command:async (input,signal)=>{
-        promotion??=promote().catch(e=>{gatewayError(e); throw e;});
-        await promotion;
-        return owner.command(input,signal);
-      },
+      command:owner.command,
       changed:publishConnections,
     });
     hub.onIdle=agent=>{if(!closing)manager.resumeGrants(agent);};
-    if (Object.values(manager.connections).some(c=>c.enabled)) {
-      promotion=promote();
-      await promotion;
-    }
     void manager.updates.refresh();
     restoringHosts = true;
     void manager.recover().catch(gatewayError).finally(()=>{
@@ -357,6 +356,7 @@ async function changeWorkspaces(input) {
 async function stop() {
   if (closing) return;
   closing = true;
+  shutdown.abort();
   const lanClosed = lan?.stop();
   scheduler.close();
   state.ready = false;

@@ -96,7 +96,7 @@ async function windowLanes(resources, data, endpoint, ticket) {
   return {request,status};
 }
 
-async function desktop(t, mode = 'missing') {
+async function desktop(t, mode = 'missing', managed = false) {
   const dir = mkdtempSync(join(tmpdir(),'rw-'));
   const data = join(dir,'user data');
   const program = join(dir,'bundle');
@@ -170,7 +170,9 @@ async function desktop(t, mode = 'missing') {
   assert.ok(hello.token === token);
   delete hello.token;
   assert.deepEqual(hello,{type:'hello',protocol});
-  send({type:'hello_ack',protocol,capabilities:['service.ready','service.shutdown']});
+  const capabilities = ['service.ready','service.shutdown'];
+  if (managed) capabilities.push('discovery.scan');
+  send({type:'hello_ack',protocol,capabilities});
   const ready = await read();
   const {instance} = ready.params;
   assert.deepEqual(ready,{type:'request',method:'service.ready',id:'1',params:{instance,revision:3}});
@@ -197,7 +199,7 @@ async function desktop(t, mode = 'missing') {
     assert.deepEqual(snapshot(),initial);
     assert.equal(readJson(join(data,'config/settings.json')).schema_version,1);
   }
-  return {status,request,shutdown,data};
+  return {status,request,shutdown,data,servicePid:child.pid};
 }
 
 test('missing Gateway leaves window diagnostics and launcher shutdown available', {timeout:20000}, async t => {
@@ -228,6 +230,24 @@ test('read-only standalone bundle negotiates R3 without agents while both ports 
     op:'host.describe',request_id:randomUUID(),target:{},body:{}});
   assert.deepEqual(reply.body.data.result,{hosts:[],failures:[]});
   assert.deepEqual((await request('/api/catalog')).workspaces,[]);
+  await shutdown();
+});
+
+test('desktop discovery uses the same managed Gateway from onboarding through shutdown', integration, async t => {
+  const {status,data,request,shutdown,servicePid} = await desktop(t,'real',true);
+  assert.equal(status.gateway.state,'ready');
+  assert.equal(status.connections.showOnboarding,true);
+  const lock = join(data,'gateway/gateway.lock');
+  const first = readFileSync(lock);
+  const {pid} = JSON.parse(first);
+  assert.ok(Number.isSafeInteger(pid) && pid>0);
+  if (process.platform === 'linux') {
+    // A bridge-owned Gateway would have the intermediary as its parent.
+    const proc = readFileSync(`/proc/${pid}/status`,'utf8');
+    assert.equal(Number(proc.match(/^PPid:\s+(\d+)/m)?.[1]),servicePid);
+  }
+  assert.deepEqual((await request('/api/catalog')).workspaces,[]);
+  assert.deepEqual(readFileSync(lock),first);
   await shutdown();
 });
 
