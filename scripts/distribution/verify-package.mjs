@@ -122,7 +122,8 @@ function extract(zip, dest) {
   // ZipFile checks destination containment. Reject duplicates, ADS and NTFS aliases
   // before extraction and cap expansion even when the package manifest lies.
   // Hash the same open archive that is inspected and extracted.
-  const result = execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',String.raw`
+  // Keep the build's PowerShell 7 module path when checking the archive.
+  const result = execFileSync('pwsh.exe',['-NoLogo','-NoProfile','-NonInteractive','-Command',String.raw`
     $ErrorActionPreference='Stop'
     Add-Type -AssemblyName System.IO.Compression,System.IO.Compression.FileSystem
     $stream=[IO.File]::OpenRead($env:CHECK_ZIP)
@@ -146,7 +147,7 @@ function extract(zip, dest) {
       if ($z) { $z.Dispose() }
       $stream.Dispose()
     }
-  `], {encoding:'utf8',env:{...process.env,CHECK_ZIP:zip,CHECK_DIR:dest}});
+  `], {encoding:'utf8',windowsHide:true,env:{...process.env,CHECK_ZIP:zip,CHECK_DIR:dest}});
   return JSON.parse(result);
 }
 
