@@ -32,7 +32,10 @@ bool Window::Start(const std::wstring& resources) {
   WTSRegisterSessionNotification(owner_,NOTIFY_FOR_THIS_SESSION);
   RECT rect{};
   GetClientRect(owner_,&rect);
-  const flutter::DartProject project(resources);
+  flutter::DartProject project(resources);
+  // Use GPU-backed Skia to keep the Windows first-frame and idle
+  // memory footprint stable on integrated graphics.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
   flutter_ = std::make_unique<flutter::FlutterViewController>(
       rect.right,rect.bottom,project);
   auto* engine = flutter_->engine();
