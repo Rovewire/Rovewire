@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildReleaseNotes } from '../generate-release-notes.mjs';
 import { buildReleaseManifest, verifyDraft, verifyLocalAssets } from './build-release-manifest.mjs';
 
 import catalog from '../../apps/desktop/shared/launcher/rules/catalog.json' with { type: 'json' };
@@ -82,7 +83,7 @@ test('local staging and downloaded assets reject extra files, wrong names, direc
 
 test('draft verification fails closed on extra remote assets, tag changes, wrong notes and public releases', t => {
   const { manifest } = fixture(t);
-  const notes = `${manifest.packages[0].url}\nSHA-256 ${manifest.packages[0].sha256}\n`;
+  const notes = buildReleaseNotes({ manifest, commits: [] });
   const draft = { isDraft: true, tagName: 'v' + version, assets: [{ name }], body: notes.replaceAll('\n', '\r\n') };
   verifyDraft(manifest, notes, draft);
   for (const change of [
@@ -91,7 +92,18 @@ test('draft verification fails closed on extra remote assets, tag changes, wrong
   ]) {
     assert.throws(() => verifyDraft(manifest, notes, { ...draft, ...change }));
   }
-  assert.throws(() => verifyDraft(manifest, 'No digest', { ...draft, body: 'No digest' }), /link or checksum/);
+  const [english, chinese] = notes.split('## 简体中文');
+  const [entry] = manifest.packages;
+  for (const broken of [
+    english, '## 简体中文' + chinese, notes.replace('English', '简体中文'),
+    notes.replace(entry.url, 'wrong'), notes.replace(entry.sha256, '0'.repeat(64)),
+    english + '## 简体中文' + chinese.replace(entry.url, 'wrong'),
+    english + '## 简体中文' + chinese.replace(entry.sha256, '0'.repeat(64)),
+    english + '## 简体中文' + chinese.replace('Rovewire ' + version, 'Rovewire 0.0.1'),
+    notes.replace('index.json', 'wrong.json'), notes.replace('### 提交分类统计', ''),
+  ]) {
+    assert.throws(() => verifyDraft(manifest, broken, { ...draft, body: broken }), /bilingual release notes/);
+  }
   manifest.packages.push({ name: 'extra' });
   assert.throws(() => verifyDraft(manifest, notes, draft), /one installer/);
 });
@@ -120,6 +132,10 @@ test('CLI verifies a draft using local checksums while only the installer travel
   writeFileSync(join(verifyDir, name), bytes);
   const verify = () => cli('--verify-dir', verifyDir, '--draft', draft);
   assert.deepEqual(JSON.parse(verify()), { ok: true, verified: 1 });
+  const changed = { isDraft: true, tagName: 'v' + version, assets: [{ name }], body: body.replace('离线接入', 'changed') };
+  writeFileSync(draft, JSON.stringify(changed));
+  assert.throws(verify, /Draft release notes differ/);
+  writeFileSync(draft, JSON.stringify({ ...changed, body }));
   bytes[200] ^= 1;
   writeFileSync(join(verifyDir, name), bytes);
   assert.throws(verify, /SHA-256 mismatch/);

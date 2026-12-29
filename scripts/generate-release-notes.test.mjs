@@ -6,10 +6,11 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildEnglishNotes,
   buildReleaseNotes,
-  groupCommits,
+  collectCommits,
+  DEFAULT_REPOSITORY,
   isReleaseTag,
+  summarizeChanges,
 } from './generate-release-notes.mjs';
 
 const commits = [
@@ -22,7 +23,6 @@ const commits = [
   { hash: '123123123123', subject: 'refactor: tidy internals', body: 'Detail (#26)' },
 ];
 
-
 test('isReleaseTag matches desktop release tags and excludes adapter tags', () => {
   assert.equal(isReleaseTag('v0.0.1.26.1224.1'), true);
   assert.equal(isReleaseTag('v0.0.1'), true);
@@ -33,27 +33,7 @@ test('isReleaseTag matches desktop release tags and excludes adapter tags', () =
   assert.equal(isReleaseTag(''), false);
 });
 
-test('groupCommits classifies Conventional Commits, omits empty groups and resolves PR links', () => {
-  const grouped = groupCommits(commits);
-  assert.deepEqual(Object.keys(grouped), ['Features', 'Bug Fixes', 'Performance', 'Documentation', 'Other Changes']);
-  assert.equal(grouped.Features.length, 1);
-  assert.equal(grouped.Features[0].prNumber, '12');
-  assert.equal(grouped.Features[0].hash, 'aaaaaaa');
-  assert.equal(grouped['Bug Fixes'][0].prNumber, '15');
-  assert.equal(grouped['Other Changes'].length, 3);
-  assert.equal(grouped['Other Changes'][2].prNumber, '26');
-  assert.equal(grouped['Other Changes'][1].prNumber, '25');
-  const en = buildEnglishNotes({ commits, releaseVersion: '0.0.1.26.1224.1' });
-  assert.ok(en.includes('### Features') && en.includes('### Bug Fixes') && en.includes('### Performance'));
-  assert.ok(en.includes('### Documentation') && en.includes('### Other Changes'));
-  assert.ok(en.includes('https://github.com/Rovewire/Rovewire/pull/12'));
-  const featOnly = buildEnglishNotes({ commits: commits.slice(0, 1), releaseVersion: '1' });
-  assert.ok(featOnly.includes('### Features') && !featOnly.includes('### Bug Fixes'));
-  const bodyPr = buildEnglishNotes({ commits: [{ hash: '1234567', subject: 'fix: crash', body: 'Fixes crash (#99)' }], releaseVersion: '1' });
-  assert.ok(bodyPr.includes('https://github.com/Rovewire/Rovewire/pull/99'));
-});
-
-test('CLI writes only the release body with the verified installer download, SHA-256 and changes', t => {
+test('CLI writes a bilingual body with the same installer, SHA-256, upgrade and offline guidance', t => {
   const dir = mkdtempSync(join(tmpdir(), 'release-notes-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const version = '0.0.1.26.1225.1';
@@ -76,8 +56,74 @@ test('CLI writes only the release body with the verified installer download, SHA
   assert.ok(notes.includes(`[Download ${name}](${url})`));
   assert.ok(notes.includes('select the extracted folder containing the original Rovewire.exe'));
   assert.ok(notes.includes('SHA-256 `' + sha256 + '`'));
-  assert.ok(notes.endsWith(buildEnglishNotes({ commits }) + '\n'));
+  assert.match(notes, /## English[\s\S]*## 简体中文[\s\S]*离线接入/);
+  for (const section of notes.split('\n\n## 简体中文\n\n')) {
+    for (const item of [url, name, sha256, 'Windows x64', 'Rovewire.exe', 'index.json',
+      'Rovewire-Adapter/releases/tag/v' + version]) assert.ok(section.includes(item), item);
+  }
+  assert.ok(notes.includes('`aaaaaaa`') && notes.includes('/pull/12'));
+  assert.doesNotMatch(notes, /add tray menu|tidy internals/);
   assert.doesNotMatch(notes, /SHA256SUMS|CHANGELOG\.md|release-manifest|\.zip/);
   manifest.packages[0].sha256 = 'incomplete';
   assert.throws(() => buildReleaseNotes({ manifest, commits }));
+});
+
+test('summaries include every change group and safe references without publishing raw messages', () => {
+  const releaseVersion = '0.0.2.26.1229.1';
+  const prevTag = 'v0.0.1.26.1225.1';
+  const history = [
+    { hash: 'abcdef1234567890', subject: 'feat(core): private work item (#123)' },
+    { hash: '1111111222222222', subject: 'fix(ui)!: ' + tmpdir() + ' (#124)' },
+    { hash: '2222222333333333', subject: 'perf: [internal](file:///hidden)' },
+    { hash: '3333333444444444', subject: 'docs: example', body: 'Detail (#126)' },
+    { hash: '4444444555555555', subject: 'Merge pull request #129 from topic' },
+    { hash: '5555555666666666', subject: '' },
+  ];
+  const { en, zh, references } = summarizeChanges({ commits: history, releaseVersion, prevTag });
+  assert.match(en, /Features \(1\).*Bug fixes \(1\).*Performance \(1\).*Documentation \(1\).*Other changes \(2\)/);
+  assert.match(zh, /新功能（1）.*问题修复（1）.*性能（1）.*文档（1）.*其他变更（2）/);
+  for (const text of [en, zh]) assert.ok(text.includes(`/compare/${prevTag}...v${releaseVersion}`));
+  for (const n of [123, 124, 126, 129]) assert.ok(references.includes(`https://github.com/${DEFAULT_REPOSITORY}/pull/${n}`));
+  assert.ok(references.includes('`abcdef1`'));
+  assert.ok(references.includes('`5555555`'));
+  const text = en + zh + references;
+  assert.doesNotMatch(text, /private work item|file:|Detail|from topic/);
+  assert.ok(!text.includes(tmpdir()));
+  const first = summarizeChanges({ releaseVersion, commits: history.slice(0, 1) });
+  assert.ok(first.en.includes('/commits/v' + releaseVersion));
+  assert.doesNotMatch(first.en, /Bug fixes/);
+  assert.throws(() => summarizeChanges({ releaseVersion, commits: [{ hash: '<script>', subject: 'test' }] }));
+  assert.throws(() => summarizeChanges({ releaseVersion, commits: [], prevTag: prevTag + '/wrong' }));
+});
+
+test('large releases retain full bilingual totals and a history link without partial references', () => {
+  const commits = Array.from({ length: 5000 }, (_, i) => ({ hash: i.toString(16).padStart(7, '0'), subject: 'fix: a' }));
+  const changes = summarizeChanges({ commits, releaseVersion: '0.0.2.26.1229.1' });
+  assert.match(changes.en, /Bug fixes \(5000\)/);
+  assert.match(changes.zh, /问题修复（5000）/);
+  assert.ok(changes.en.includes('/commits/v') && changes.zh.includes('/commits/v'));
+  assert.equal(changes.references, '');
+});
+
+test('collects the complete tagged and first-release history and fails on a missing baseline', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'notes-history-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (args, input) => execFileSync('git', args, { cwd, input, encoding: 'utf8', stdio: 'pipe' });
+  git(['init', '--quiet', '--initial-branch=main']);
+  // Create the entire local history in one process, with no user identity or remote.
+  git(['fast-import', '--quiet'], Array.from({ length: 206 }, (_, i) => {
+    const message = 'fix: change ' + i;
+    return `commit refs/heads/main\ncommitter Fixture <test@example.invalid> ${1700000000 + i} +0000\ndata ${message.length}\n${message}\n\n`;
+  }).join(''));
+  const collect = async prevTag => (await collectCommits({ cwd, prevTag, token: '' })).commits;
+  const first = await collect();
+  assert.equal(first.length, 206);
+  assert.equal(first.at(-1).subject, 'fix: change 0');
+  const tag = 'v0.0.1.26.1224.1';
+  git(['update-ref', 'refs/tags/' + tag, 'HEAD~205']);
+  const range = await collect(tag);
+  assert.equal(range.length, 205);
+  assert.equal(range[0].subject, 'fix: change 205');
+  assert.equal(range.at(-1).subject, 'fix: change 1');
+  await assert.rejects(collect('v0.0.1.26.1224.9'));
 });

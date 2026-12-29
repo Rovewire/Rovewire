@@ -7,7 +7,7 @@ import { parseArgs } from 'node:util';
 import { runtimeForDsh } from './dsh-runtime.mjs';
 import { checkAdapterPairing, SIX_PART_VERSION, VERSION_RE } from './verify-adapter-pairing.mjs';
 import { readIntegration } from './adapter-archive.mjs';
-import { verifyAdapterDownloads } from './verify-adapter-downloads.mjs';
+import { checkAdapterZipNames, verifyAdapterDownloads } from './verify-adapter-downloads.mjs';
 
 export { readStoredZipEntries } from './adapter-archive.mjs';
 
@@ -78,6 +78,8 @@ export function updatePairing({ root, adapterVersion, releaseVersion, fromDir })
   if (existsSync(join(fromDir, 'index.json'))) {
     const publicKey = readFileSync(join(root, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'));
     verifyAdapterDownloads({ directory: fromDir, catalog, publicKey, integrationBytes: zipBytes });
+  } else {
+    checkAdapterZipNames(fromDir, Object.keys(catalog.adapters), releaseVersion);
   }
   const runtime = runtimeForDsh(JSON.parse(rules.get('dsh')));
   const runtimeDir = join(root, 'scripts/distribution');

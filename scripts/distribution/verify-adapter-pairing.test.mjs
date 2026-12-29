@@ -330,6 +330,25 @@ test('pairing copies all fifteen discovery rules and pins the new R3 digest with
   assert.throws(() => checkAdapterPairing(base), /Frozen rule mismatch for cursor/);
 });
 
+test('development pairing rejects stray ZIPs before writing pins, even without an index', t => {
+  const root = makeRoot();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fromDir = join(root, 'download');
+  const { zip } = makeFromDir(fromDir, NEXT_VERSION, { ids: ALL_IDS });
+  const snapshot = () => ['adapter-assets.lock.json', 'launcher/rules/catalog.json', 'launcher/rules/pi.json']
+    .map(name => readFileSync(join(root, 'apps/desktop/shared', name)));
+  const before = snapshot();
+  for (const name of [`pi-windows-x64-v${VERSION}.zip`, `rovewire-integration-v${VERSION}.ZIP`, 'backup.zip']) {
+    const path = join(fromDir, name);
+    writeFileSync(path, zip);
+    assert.throws(() => updatePairing({ root, fromDir }), /unexpected adapter ZIP/);
+    assert.deepEqual(snapshot(), before);
+    rmSync(path);
+  }
+  writeFileSync(join(fromDir, `pi-windows-x64-v${VERSION}.zip.sha256`), 'checksum');
+  assert.equal(updatePairing({ root, fromDir }).releaseVersion, NEXT_VERSION);
+});
+
 test('invalid integration inputs fail before any pairing files are changed', t => {
   const root = makeRoot();
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -407,6 +426,13 @@ test('release verifies signed independent ZIPs against the integration and detec
     updatePairing({ root, fromDir: dir });
     const lock = JSON.parse(readFileSync(join(root, 'apps/desktop/shared/adapter-assets.lock.json')));
     const base = { catalog, lock, adaptersDir: dir, publicKey, integrationBytes };
+    const oldZip = join(dir, `pi-windows-x64-v${VERSION}.zip`);
+    cpSync(join(dir, `pi-windows-x64-v${NEXT_VERSION}.zip`), oldZip);
+    assert.throws(() => checkAdapterPairing(base), /unexpected adapter ZIP/);
+    assert.throws(() => updatePairing({ root, fromDir: dir }), /unexpected adapter ZIP/);
+    rmSync(oldZip);
+    rmSync(join(dir, lock.asset));
+    assert.equal(checkAdapterPairing(base).ok, true);
     // The caller may have obtained the verified integration separately.
     // A different ZIP beside index.json must not replace those bytes.
     makeFromDir(dir, NEXT_VERSION, {
@@ -568,6 +594,7 @@ test('three-part adapter versions remain valid and can derive or use a six-part 
   const root = makeRoot();
   const from = mkdtempSync(join(tmpdir(), 'rw-pair-legacy-update-'));
   try {
+    writeFileSync(join(root, 'release.config.json'), JSON.stringify({ base_version: '0.0.1' }));
     const fixture = makeFromDir(from, '26.1224.1', { releaseVersion: VERSION });
     const summary = updatePairing({ root, adapterVersion: '26.1224.1', fromDir: from });
     assert.equal(summary.adapterVersion, '26.1224.1');

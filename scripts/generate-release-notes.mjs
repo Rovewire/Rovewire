@@ -1,79 +1,86 @@
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { installerEntry } from './distribution/build-release-manifest.mjs';
+import { installerInstructions, verifyInstallerNotes } from './distribution/installer-notes.mjs';
 
 export const DEFAULT_REPOSITORY = 'Rovewire/Rovewire';
+
 export function isReleaseTag(tag) {
-  const name = String(tag || '').trim();
-  if (!name || name.startsWith('adapter-')) return false;
-  return /^v\d+\.\d+\.\d+(?:\.\d+\.\d+\.\d+)?$/.test(name) || /^rovewire-v\d+\.\d+\.\d+/.test(name);
+  return /^(?:rovewire-)?v\d+\.\d+\.\d+(?:\.\d+\.\d+\.\d+)?$/.test(tag);
 }
 
-function classifyType(type) {
-  switch ((type || '').toLowerCase()) {
-    case 'feat': return 'Features';
-    case 'fix': return 'Bug Fixes';
-    case 'perf': return 'Performance';
-    case 'docs': return 'Documentation';
-    default: return 'Other Changes';
-  }
-}
+const categories = [
+  ['feat', 'Features', '新功能'],
+  ['fix', 'Bug fixes', '问题修复'],
+  ['perf', 'Performance', '性能'],
+  ['docs', 'Documentation', '文档'],
+  ['other', 'Other changes', '其他变更'],
+];
 
-function extractPrNumber(subject, body) {
-  for (const text of [subject || '', body || '']) {
-    const m = text.match(/\(#(\d+)\)/);
-    if (m) return m[1];
-  }
-  for (const text of [subject || '', body || '']) {
-    const m = text.match(/Merge pull request #(\d+)/);
-    if (m) return m[1];
-  }
-  return null;
-}
-
-function formatLine(entry, repository) {
-  let line = '- ' + entry.description;
-  if (entry.hash) line += ' (`' + entry.hash + '`)';
-  if (entry.prNumber) line += ' ([#' + entry.prNumber + '](' + 'https://github.com/' + repository + '/pull/' + entry.prNumber + '))';
-  return line;
-}
-
-export function groupCommits(commits = []) {
-  const groups = {
-    'Features': [],
-    'Bug Fixes': [],
-    'Performance': [],
-    'Documentation': [],
-    'Other Changes': [],
-  };
-  for (const commit of commits) {
-    const subject = (commit.subject || '').trim();
-    const m = subject.match(/^([A-Za-z]+)(?:\([^)]*\))?(!)?:\s*(.+)$/);
-    const group = m ? classifyType(m[1]) : 'Other Changes';
-    let description = m ? m[3].trim() : subject;
-    const prNumber = extractPrNumber(commit.subject, commit.body);
-    description = description.replace(/\s*\(#\d+\)\s*$/, '');
-    const hash = String(commit.hash || '').slice(0, 7);
-    groups[group].push({ description, hash, prNumber });
+// Only publish fixed labels, commit IDs and PR numbers. Commit messages can
+// contain machine paths, implementation details or arbitrary Markdown.
+function groupCommits(commits) {
+  const groups = new Map(categories.map(([type]) => [type, []]));
+  for (const { hash, subject = '', body = '' } of commits) {
+    assert.match(hash, /^[0-9a-f]{7,64}$/i, 'Invalid commit ID');
+    const type = subject.trim().match(/^([a-z]+)(?:\([^)]*\))?!?:\s*/i)?.[1].toLowerCase();
+    const pr = [subject, body].map(text => text.match(/(?:\(#(\d+)\)|Merge pull request #(\d+)\b)/)).find(Boolean);
+    const entries = groups.get(type) ?? groups.get('other');
+    entries.push({ hash: hash.slice(0, 7), prNumber: pr?.[1] ?? pr?.[2] });
   }
   return groups;
 }
 
-export function buildEnglishNotes({ commits, repository = DEFAULT_REPOSITORY }) {
-  const grouped = groupCommits(commits);
-  const repo = repository || DEFAULT_REPOSITORY;
-  const sections = [];
-  for (const heading of ['Features', 'Bug Fixes', 'Performance', 'Documentation', 'Other Changes']) {
-    const entries = grouped[heading];
+export function summarizeChanges({ commits, repository = DEFAULT_REPOSITORY, releaseVersion, prevTag }) {
+  assert.match(repository, /^[\w.-]+\/[\w.-]+$/);
+  if (prevTag) assert.ok(isReleaseTag(prevTag), 'Invalid previous release tag');
+  const repo = 'https://github.com/' + repository;
+  const history = prevTag ? `${repo}/compare/${prevTag}...v${releaseVersion}` : `${repo}/commits/v${releaseVersion}`;
+  const groups = groupCommits(commits);
+  const english = [];
+  const chinese = [];
+  const references = [];
+  for (const [type, en, zh] of categories) {
+    const entries = groups.get(type);
     if (!entries.length) continue;
-    sections.push('### ' + heading + '\n\n' + entries.map(e => formatLine(e, repo)).join('\n'));
+    english.push(en + ' (' + entries.length + ')');
+    chinese.push(zh + '（' + entries.length + '）');
+    const links = entries.map(({ hash, prNumber }) => {
+      const id = '`' + hash + '`';
+      return prNumber ? `${id} [#${prNumber}](${repo}/pull/${prNumber})` : id;
+    });
+    references.push(`**${en} / ${zh}**\n\n` + links.join(' · '));
   }
-  return sections.length ? sections.join('\n\n') : '_No changes since the previous release._';
+  const count = commits.length;
+  const details = references.join('\n\n');
+  // For very large releases keep the complete counts and history link in
+  // both languages instead of publishing a partial list of references.
+  return {
+    en: [english.join(' · '), `[View commit history](${history}) (${count})`].filter(Boolean).join('\n\n'),
+    zh: [chinese.join(' · '), `[查看提交记录](${history})（共 ${count} 条）`].filter(Boolean).join('\n\n'),
+    references: details && details.length <= 48000
+      ? '<details>\n<summary>Commit references / 提交明细</summary>\n\n' + details + '\n\n</details>' : '',
+  };
 }
 
-export async function collectCommits({ prevTag, repository = DEFAULT_REPOSITORY, token = process.env.GITHUB_TOKEN } = {}) {
+function readCommits(cwd, tag) {
+  if (tag) assert.ok(isReleaseTag(tag), 'Invalid previous release tag');
+  const range = tag ? 'refs/tags/' + tag + '..HEAD' : 'HEAD';
+  const raw = execFileSync('git', ['log', '--format=%H%x09%s', range, '--'], {
+    cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: 'pipe',
+  });
+  return raw.split(/\r?\n/).filter(Boolean).map(line => {
+    const tab = line.indexOf('\t');
+    return { hash: line.slice(0, tab), subject: line.slice(tab + 1) };
+  });
+}
+
+export async function collectCommits({
+  prevTag, repository = DEFAULT_REPOSITORY, token = process.env.GITHUB_TOKEN, cwd = join(import.meta.dirname, '..'),
+} = {}) {
   let tag = prevTag;
   if (!tag && token) {
     try {
@@ -89,34 +96,20 @@ export async function collectCommits({ prevTag, repository = DEFAULT_REPOSITORY,
     } catch { /* Fall back to git tags below. */ }
   }
   if (!tag) {
-    try {
-      const tags = execFileSync('git', ['tag', '--list', '--sort=-version:refname'], { encoding: 'utf8' })
-        .split(/\r?\n/).map(t => t.trim()).filter(isReleaseTag);
-      tag = tags[0];
-    } catch { /* No local tags available. */ }
+    tag = execFileSync('git', ['tag', '--list', '--sort=-version:refname'], { cwd, encoding: 'utf8' })
+      .split(/\r?\n/).find(isReleaseTag);
   }
-  const range = tag ? tag + '..HEAD' : 'HEAD';
-  const limit = tag ? '200' : '100';
-  const raw = execFileSync('git', ['log', range, '-n', limit, '--format=%H%x09%s'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
-  const commits = raw.split(/\r?\n/).filter(Boolean).map(line => {
-    const tab = line.indexOf('\t');
-    return tab < 0 ? { hash: line, subject: line } : { hash: line.slice(0, tab), subject: line.slice(tab + 1) };
-  });
-  return { prevTag: tag || null, commits };
+  return { prevTag: tag || null, commits: readCommits(cwd, tag) };
 }
 
-export function buildReleaseNotes({ manifest, commits }) {
-  const installer = installerEntry(manifest);
-  const changes = buildEnglishNotes({ commits, repository: manifest.repository });
-  return [
-    '## Windows x64',
-    `[Download ${installer.name}](${installer.url})`,
-    'Run the installer to choose an installation folder. Upgrades use your previous folder by default.',
-    'Coming from a ZIP release? Exit Rovewire from Settings and select the extracted folder containing the original Rovewire.exe. Your settings and connections are kept.',
-    'SHA-256 `' + installer.sha256 + '`',
-    '## Changes',
-    changes,
-  ].join('\n\n') + '\n';
+export function buildReleaseNotes({ manifest, commits, prevTag }) {
+  const entry = installerEntry(manifest);
+  const { repository, release_version: version } = manifest;
+  const changes = summarizeChanges({ commits, repository, releaseVersion: version, prevTag });
+  const copy = installerInstructions(entry);
+  const notes = [copy.en, changes.en, copy.zh, changes.zh, changes.references].filter(Boolean).join('\n\n') + '\n';
+  verifyInstallerNotes(entry, notes);
+  return notes;
 }
 
 if (import.meta.main) {
@@ -128,9 +121,9 @@ if (import.meta.main) {
   const dir = values['metadata-dir'];
   if (!dir) throw new Error('Provide --metadata-dir with a local release-manifest.json');
   const manifest = JSON.parse(readFileSync(join(dir, 'release-manifest.json'), 'utf8'));
-  const commits = values['commits-json']
-    ? JSON.parse(readFileSync(values['commits-json'], 'utf8'))
-    : (await collectCommits({ prevTag: values['prev-tag'], repository: manifest.repository })).commits;
-  writeFileSync(join(dir, 'release-notes.md'), buildReleaseNotes({ manifest, commits }));
-  console.log('Generated English release notes for ' + manifest.release_version);
+  const history = values['commits-json']
+    ? { commits: JSON.parse(readFileSync(values['commits-json'], 'utf8')), prevTag: values['prev-tag'] }
+    : await collectCommits({ prevTag: values['prev-tag'], repository: manifest.repository });
+  writeFileSync(join(dir, 'release-notes.md'), buildReleaseNotes({ manifest, ...history }));
+  console.log('Generated English and Simplified Chinese release notes for ' + manifest.release_version);
 }

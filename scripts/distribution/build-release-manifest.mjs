@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import catalog from '../../apps/desktop/shared/launcher/rules/catalog.json' with { type: 'json' };
 import { bundledAgentIds, catalogAgentIds } from './adapter-catalog.mjs';
+import { verifyInstallerNotes } from './installer-notes.mjs';
 import { SIX_PART_VERSION } from './verify-adapter-pairing.mjs';
 
 const releaseUrl = (repository, tag, name) => `https://github.com/${repository}/releases/download/${tag}/${name}`;
@@ -80,9 +81,9 @@ export function verifyDraft(manifest, notes, draft) {
   assert.equal(draft.isDraft, true, 'Expected an unpublished draft');
   assert.equal(draft.tagName, entry.release_tag);
   assert.deepEqual(draft.assets.map(asset => asset.name), [entry.name], 'Unexpected draft assets');
-  assert(notes.includes(entry.url) && notes.includes(entry.sha256), 'Release notes lack the installer link or checksum');
+  verifyInstallerNotes(entry, notes);
   const normalize = text => text.replaceAll('\r\n', '\n').trimEnd();
-  assert.equal(normalize(draft.body), normalize(notes), 'Draft release notes differ');
+  assert.ok(normalize(draft.body) === normalize(notes), 'Draft release notes differ');
 }
 
 if (import.meta.main) {
