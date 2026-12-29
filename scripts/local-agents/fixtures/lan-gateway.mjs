@@ -31,10 +31,12 @@ function connector(api, count) {
       fixture.live?.close();
       fixture.live = new api.TurnWindow('attempt-1','turn-1');
     },
-    tool() {
+    tool({withdrawn=false}={}) {
       const live = new api.TurnWindow('preview','preview');
       live.tool('call','read','start','running',{arguments:'private-arguments'});
-      live.tool('call','read','end','completed',{output:'private-output'});
+      const result = withdrawn ?
+        {arguments_state:'restricted',output_state:'restricted'} : {output:'private-output'};
+      live.tool('call','read','end','completed',result);
       rows.push(api.record('tool','tool.execution','call',live.baseline().blocks[0]));
       live.close();
     },

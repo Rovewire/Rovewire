@@ -349,3 +349,86 @@ test('a controller with an older view cannot page into an unseen rewrite at the 
     assert.equal(session.viewId,current.viewId);
     assert.equal((await history()).rows[12].text,'new earlier record');
   });
+
+test('a disconnected observer cannot recover withdrawn live details from its old cursor',
+  integration,async t=>{
+    const d = await devices(t,65);
+    d.native.startTurn();
+    const {live} = d.native;
+    live.text('summary','reasoning','summary-before-withdrawal');
+    live.tool('tool','read','start','running',{arguments:'prior-args',output:'prior-output'});
+    const {key} = await d.bind('continue');
+    const entry = d.hub.sessions.get(d.client.index.unwrap(key));
+    await until(()=>entry.live?.after===live.baseline().after,'initial tool and summary');
+    const first = (await d.call('snapshot',key)).session;
+    assert.equal(first.drafts[0].text,'summary-before-withdrawal');
+    assert.equal(first.liveTools[0].arguments,'prior-args');
+    assert.equal(first.liveTools[0].output,'prior-output');
+    await d.pause();
+    await until(()=>!d.host.pairing.connected,'controller offline');
+    live.text('summary','reasoning','',false,true);
+    live.tool('tool','read','update','running',{arguments_state:'restricted',output_state:'restricted'});
+    live.tool('tool','read','end','completed',{arguments:'late-args',output:'late-output'});
+    const forbidden = /summary-before-withdrawal|prior-args|prior-output|late-args|late-output/;
+    assert.doesNotMatch(JSON.stringify(live.baseline()),forbidden);
+    await d.resume();
+    await d.watch(key,true);
+    await until(()=>entry.live?.after===live.baseline().after,'withdrawn baseline');
+    const check = session=>{
+      assert.doesNotMatch(JSON.stringify(session),forbidden);
+      assert.equal(session.liveTools.length,1);
+      assert.equal(session.liveTools[0].argumentsState,'restricted');
+      assert.equal(session.liveTools[0].availability,'restricted');
+      assert.equal(session.liveTools[0].status,'completed');
+    };
+    check((await d.call('snapshot',key)).session);
+    await d.client.stop();
+    await d.attach();
+    await d.watch(key,true);
+    check((await d.call('snapshot',key)).session);
+    const catalog = await d.client.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
+      ()=>({hosts:{},workspaces:[],sessions:[]}));
+    assert.equal(catalog.sessions.length,1);
+    assert.doesNotMatch(readFileSync(join(d.laptop,'config','lan-index.json'),'utf8'),forbidden);
+    assert.equal(d.native.writes,0);
+  });
+
+test('withdrawing an older tool at the same cut invalidates a remote reader across restart',
+  integration,async t=>{
+    const d = await devices(t,45);
+    d.native.tool();
+    for (let i=0;i<54;i++) d.native.rows.push('after '+i);
+    const old = await d.bind('continue');
+    const {key,cut,next} = old;
+    const range = {before:next,through:cut};
+    const earlier = () => d.call('history',key,range);
+    const seen = (await earlier()).rows.find(row=>row.kind==='tool');
+    assert.equal(seen.arguments,'private-arguments');
+    assert.equal(seen.output,'private-output');
+    await d.pause();
+    await until(()=>!d.host.pairing.connected,'controller offline');
+    d.native.tool({withdrawn:true});
+    d.native.rows[45] = d.native.rows.pop();
+    const current = await d.hub.readSnapshot(d.client.index.unwrap(key));
+    assert.equal(current.cut,cut);
+    assert.notEqual(current.viewId,old.viewId);
+    await d.resume();
+    await assert.rejects(earlier(),{code:'stale_cursor'});
+    async function check(){
+      const {session} = await d.call('snapshot',key);
+      assert.equal(session.viewId,current.viewId);
+      assert.equal(session.cut,cut);
+      const page = await earlier();
+      assert.doesNotMatch(JSON.stringify([session,page]),/private-(arguments|output)/);
+      const tool = page.rows.find(row=>row.kind==='tool');
+      assert.equal(tool.callId,seen.callId);
+      assert.equal(tool.argumentsState,'restricted');
+      assert.equal(tool.availability,'restricted');
+      assert.equal(tool.status,'completed');
+    }
+    await check();
+    await d.client.stop();
+    await d.attach();
+    await check();
+    assert.equal(d.native.writes,0);
+  });
