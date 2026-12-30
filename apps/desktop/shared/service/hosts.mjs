@@ -748,6 +748,10 @@ export class ManagedConnections {
         try { first=await updates.firstInstall(agent); }
         catch (e) { throw problem(e.message==='download_failed'?'download_failed':'invalid_index'); }
       }
+    } else if (!offline && !recovering && !exited && updates.canMigrateArchitecture(agent)) {
+      bundle=await bundled();
+      if (!bundle) throw problem('invalid_package');
+      first=bundle;
     } else if (repair) {
       if (!offline) first=await updates.repairReceipt(agent);
     } else {
@@ -789,7 +793,7 @@ export class ManagedConnections {
         },
       }),signal);
     }
-    const expected=version ?? params.asset?.version ?? updates.builtinVersion;
+    const expected=first?.asset?.version ?? version ?? params.asset?.version ?? updates.builtinVersion;
     if (!asset?.adapter || typeof asset.adapter_version!=='string' ||
         !validVersion.test(asset.adapter_version) || asset.adapter_version!==expected)
       throw problem('invalid_package');

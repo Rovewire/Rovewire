@@ -82,7 +82,12 @@ impl DesktopPlatform for Harness {
             net::TcpListener,
         };
         let filename = url.rsplit('/').next().unwrap();
-        let (_, version) = filename.split_once("-windows-x64-v").unwrap();
+        let (_, version) = filename
+            .split_once(&format!(
+                "-windows-{}-v",
+                rovewire_desktop_launcher::WINDOWS_ARCH
+            ))
+            .unwrap();
         let version = version.strip_suffix(".zip").unwrap();
         assert_eq!(
             url,
@@ -443,9 +448,7 @@ mod adapter_installation {
     }
 
     fn catalog() -> Metadata {
-        include_str!("../../../shared/launcher/rules/catalog.json")
-            .parse()
-            .unwrap()
+        rovewire_desktop_launcher::CATALOG.parse().unwrap()
     }
 
     fn published_dir() -> PathBuf {
@@ -455,7 +458,10 @@ mod adapter_installation {
     }
 
     fn archive(dir: &Path, agent: &str, version: &str) -> PathBuf {
-        dir.join(format!("{agent}-windows-x64-v{version}.zip"))
+        dir.join(format!(
+            "{agent}-windows-{}-v{version}.zip",
+            rovewire_desktop_launcher::WINDOWS_ARCH
+        ))
     }
 
     #[test]
@@ -619,16 +625,17 @@ import { AdapterUpdates } from '../shared/service/adapter-updates.mjs';
 import { AGENT_IDS, SESSION_HOST_IDS, catalogAgentIds } from '../../../scripts/distribution/adapter-catalog.mjs';
 
 const [kind, dir] = process.argv.slice(1);
-const catalog = JSON.parse(readFileSync('../shared/launcher/rules/catalog.json'));
-const node = JSON.parse(readFileSync('../../../scripts/distribution/node-windows-x64.json'));
-const pinned = catalogAgentIds(catalog, catalog.catalog_version);
+const arm = process.arch === 'arm64';
+const catalog = JSON.parse(readFileSync('../shared/launcher/rules/' + (arm ? 'arm64/' : '') + 'catalog.json'));
+const node = JSON.parse(readFileSync('../../../scripts/distribution/node-windows-'+process.arch+'.json'));
+const pinned = catalogAgentIds(catalog, catalog.catalog_version, undefined, process.arch);
 const expected = kind === 'published' ? pinned : AGENT_IDS;
 const known = new Set(AGENT_IDS);
 const production = readFileSync('../shared/update-public-keys/adapter-index-public.pem');
 const { publicKey, privateKey } = generateKeyPairSync('ed25519');
 const testKey = publicKey.export({ type: 'spki', format: 'pem' });
 function signed(adapters) {
-  const payload = JSON.stringify({ format: 'rovewire-windows-x64-r3-v1', adapters });
+  const payload = JSON.stringify({ format: 'rovewire-windows-'+process.arch+'-r3-v1', adapters });
   return { payload, signature: sign(null, Buffer.from(payload), privateKey).toString('base64') };
 }
 function describe(bytes, version) {
@@ -678,7 +685,7 @@ function storedZip(files) {
 
 function fixtureZip(id, version) {
   const manifest = { schema_version: 1, agent_id: id, adapter_id: id, version, platform: 'windows',
-    arch: 'x64', entry: 'launch.mjs', protocol_revision: 3, launch_contract: 1,
+    arch: process.arch, entry: 'launch.mjs', protocol_revision: 3, launch_contract: 1,
     runtime: 'node', min_node_version: node.version };
   const files = new Map([
     ['adapter.json', JSON.stringify(manifest)],
@@ -719,7 +726,7 @@ if (kind === 'generated') {
   const adapters = {};
   for (const id of expected) {
     const bytes = fixtureZip(id, version);
-    writeFileSync(join(dir, id + '-windows-x64-v' + version + '.zip'), bytes, { flag: 'wx' });
+    writeFileSync(join(dir, id + '-windows-'+process.arch+'-v' + version + '.zip'), bytes, { flag: 'wx' });
     adapters[id] = describe(bytes, version);
   }
   key = testKey;
@@ -730,7 +737,7 @@ if (kind === 'generated') {
   if (kind === 'external' && process.env.ROVEWIRE_TEST_UPDATE_PUBLIC_KEY) {
     key = readFileSync(process.env.ROVEWIRE_TEST_UPDATE_PUBLIC_KEY);
   }
-  const raw = readFileSync(join(dir, 'index.json'));
+  const raw = readFileSync(join(dir, arm ? 'index-arm64.json' : 'index.json'));
   assert.ok(raw.length <= 65536);
   envelope = JSON.parse(raw);
 }

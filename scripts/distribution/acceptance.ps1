@@ -10,7 +10,7 @@ $Evidence = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSP
 $sha = (Get-FileHash -LiteralPath $Zip).Hash.ToLowerInvariant()
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if ($admin -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Run without elevation on Windows x64' }
+if ($admin -or $env:PROCESSOR_ARCHITECTURE -notin 'AMD64','ARM64') { throw 'Run without elevation on Windows x64 or ARM64' }
 if (Get-Process -Name Rovewire,rovewire-gateway -ErrorAction Ignore) { throw 'Exit existing instances first' }
 if ((Get-Content -Raw -LiteralPath (Join-Path (Split-Path $Zip) SHA256SUMS)).Trim() -cne "$sha  $([IO.Path]::GetFileName($Zip))") {
     throw 'Archive checksum mismatch'

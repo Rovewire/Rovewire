@@ -22,16 +22,16 @@ fn valid_path_length(value: &str) -> bool {
 }
 
 const SESSION_RULES: [&str; 10] = [
-    include_str!("../rules/zcode.json"),
-    include_str!("../rules/kimi-code.json"),
-    include_str!("../rules/opencode.json"),
-    include_str!("../rules/copilot.json"),
-    include_str!("../rules/hermes.json"),
-    include_str!("../rules/minimax-code.json"),
-    include_str!("../rules/cline.json"),
-    include_str!("../rules/kilo.json"),
-    include_str!("../rules/qoder.json"),
-    include_str!("../rules/cursor.json"),
+    rule!("zcode.json"),
+    rule!("kimi-code.json"),
+    rule!("opencode.json"),
+    rule!("copilot.json"),
+    rule!("hermes.json"),
+    rule!("minimax-code.json"),
+    rule!("cline.json"),
+    rule!("kilo.json"),
+    rule!("qoder.json"),
+    rule!("cursor.json"),
 ];
 
 fn winget_entries(scope: Scope<'_>, base: &Path, source: &Value, mut visit: impl FnMut(&Path)) {
@@ -82,9 +82,14 @@ fn matches_dsh_engine(meta: &Value, engines: &Value) -> bool {
 }
 
 fn expand(s: &str) -> PathBuf {
-    let mut s = s
-        .replace('~', "${USERPROFILE}")
-        .replace("${target}", "x86_64-pc-windows-msvc");
+    let mut s = s.replace('~', "${USERPROFILE}").replace(
+        "${target}",
+        if crate::WINDOWS_ARM64 {
+            "aarch64-pc-windows-msvc"
+        } else {
+            "x86_64-pc-windows-msvc"
+        },
+    );
     for k in [
         "USERPROFILE",
         "LOCALAPPDATA",
@@ -162,7 +167,7 @@ impl<P: DesktopPlatform> Scanner<'_, P> {
             let package_root = package.map(|(root, _)| root.components().collect::<PathBuf>());
             json!({
                 "installation_id": key, "agent_id": id, "label": rule["display_name"],
-                "platform":"windows", "runtime_env":"native", "arch":"x64", "kind":kind,
+                "platform":"windows", "runtime_env":"native", "arch":crate::WINDOWS_ARCH, "kind":kind,
                 "entry_path":entry, "display_path":entry, "package_root":package_root,
                 "version":version, "version_source":if version.is_some(){"package.json"}else{"unknown"},
                 "file_identity":{"volume":format!("{:016x}",identity.volume),"file":file},
@@ -421,11 +426,11 @@ pub fn scan(platform: &impl DesktopPlatform, manual: Option<&Path>) -> Vec<Value
         found: BTreeMap::new(),
     };
     for raw in [
-        include_str!("../rules/antigravity.json"),
-        include_str!("../rules/claude-code.json"),
-        include_str!("../rules/codex.json"),
-        include_str!("../rules/dsh.json"),
-        include_str!("../rules/pi.json"),
+        rule!("antigravity.json"),
+        rule!("claude-code.json"),
+        rule!("codex.json"),
+        rule!("dsh.json"),
+        rule!("pi.json"),
     ] {
         scanner.rule(serde_json::from_str(raw).unwrap(), &dirs);
     }

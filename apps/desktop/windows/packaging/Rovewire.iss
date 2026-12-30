@@ -31,7 +31,13 @@ VersionInfoProductName={#Product}
 VersionInfoProductTextVersion={#ReleaseVersion}
 VersionInfoTextVersion={#ReleaseVersion}
 SetupArchitecture=x64
-ArchitecturesAllowed=x64compatible
+; Inno Setup 7 uses its x64 bootstrap on Windows 11 ARM64.
+; Only the matching native application payload may be installed.
+#if TargetArch == "arm64"
+ArchitecturesAllowed=arm64
+#else
+ArchitecturesAllowed=x64os
+#endif
 MinVersion=10.0
 PrivilegesRequired=lowest
 SetupMutex=Local\{#Identity}.Setup

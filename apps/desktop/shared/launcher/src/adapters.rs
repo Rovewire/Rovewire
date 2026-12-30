@@ -97,7 +97,8 @@ fn update_url(agent: &str, version: &str) -> Result<String> {
         return Err(BAD);
     }
     Ok(format!(
-        "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-x64-v{version}.zip"
+        "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-{}-v{version}.zip",
+        crate::WINDOWS_ARCH
     ))
 }
 
@@ -107,6 +108,12 @@ fn supports_node(minimum: &Value) -> bool {
         let parts = [numbers.next()??, numbers.next()??, numbers.next()??];
         numbers.next().is_none().then_some(parts)
     }
+    #[cfg(all(windows, target_arch = "aarch64"))]
+    let pin: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/distribution/node-windows-arm64.json"
+    ))
+    .unwrap();
+    #[cfg(not(all(windows, target_arch = "aarch64")))]
     let pin: Value = serde_json::from_str(include_str!(
         "../../../../../scripts/distribution/node-windows-x64.json"
     ))
@@ -259,7 +266,7 @@ pub(crate) fn offline_selection(
     pinned: bool,
     repair_receipt: bool,
 ) -> Result<Value> {
-    let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+    let catalog: Value = serde_json::from_str(crate::CATALOG).unwrap();
     if !known_agent(agent) {
         return Err("unknown_agent");
     }
@@ -269,7 +276,7 @@ pub(crate) fn offline_selection(
     // A missing sidecar can still be repaired from a retained signed
     // receipt. The service checks the exact version before installation.
     if repair_receipt
-        && fs::symlink_metadata(file.with_file_name("index.json"))
+        && fs::symlink_metadata(file.with_file_name(crate::INDEX_NAME))
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     {
         return Ok(json!({"selected":true}));
@@ -279,7 +286,7 @@ pub(crate) fn offline_selection(
 
 fn signed_selection(file: &Path) -> Result<Value> {
     const LIMIT: usize = 65_536;
-    let path = file.with_file_name("index.json");
+    let path = file.with_file_name(crate::INDEX_NAME);
     let meta = fs::symlink_metadata(&path).map_err(|_| "invalid_index")?;
     if !meta.file_type().is_file() || meta.len() > LIMIT as u64 {
         return Err("invalid_index");
@@ -301,7 +308,7 @@ const INDEX_ERROR: &str = "invalid_index";
 // signed envelope. It cannot authorize an ID, a release or a ZIP digest.
 fn bundle_inventory(directory: &Path, catalog: &Value, build: &Value) -> Result<()> {
     let version = catalog["catalog_version"].as_str().ok_or(BAD)?;
-    let lock: Value = serde_json::from_str(include_str!("../../adapter-assets.lock.json")).unwrap();
+    let lock: Value = serde_json::from_str(crate::ADAPTER_LOCK).unwrap();
     if catalog["schema_version"] != 1
         || catalog["protocol_revision"] != 3
         || build["version"] != version
@@ -321,7 +328,7 @@ fn bundle_inventory(directory: &Path, catalog: &Value, build: &Value) -> Result<
         let pin = pins.get(&format!("{BUNDLE_PREFIX}{id}.zip")).ok_or(BAD)?;
         if artifacts.len() != 1
             || artifact["os"] != "windows"
-            || artifact["arch"] != "x64"
+            || artifact["arch"] != crate::WINDOWS_ARCH
             || artifact["runtime_env"] != "native"
             || artifact["format"] != "zip"
             || artifact["entry"] != "launch.mjs"
@@ -409,7 +416,7 @@ pub(crate) fn acquire_bundled(
         return Ok(json!({"bundled":false}));
     };
     let build = build.ok_or(BAD)?;
-    let frozen = include_str!("../rules/catalog.json").replace("\r\n", "\n");
+    let frozen = crate::CATALOG.replace("\r\n", "\n");
     let catalog: Value = serde_json::from_str(&frozen).unwrap();
     let catalog_pin = &build["files"]["resources/catalog.json"];
     if catalog_pin["bytes"] != frozen.len()
@@ -491,7 +498,7 @@ fn verified_files<'a>(
         || manifest["adapter_id"] != agent
         || manifest["version"] != asset.version
         || manifest["platform"] != "windows"
-        || manifest["arch"] != "x64"
+        || manifest["arch"] != crate::WINDOWS_ARCH
         || manifest["entry"] != "launch.mjs"
         || manifest["protocol_revision"] != 3
         || manifest["launch_contract"] != 1
@@ -525,7 +532,7 @@ pub fn acquire_selected(
     selected: Option<&Value>,
     mut progress: impl FnMut(usize, usize) -> io::Result<()>,
 ) -> Result<Value> {
-    let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+    let catalog: Value = serde_json::from_str(crate::CATALOG).unwrap();
     let asset = asset_for(&catalog, agent, selected)?;
     let Asset { sha, size, version } = asset;
     let base = cache_root(data)?;
@@ -836,7 +843,7 @@ pub fn remove_selected(
     operation: CacheFileOp,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
-    let catalog: Value = serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+    let catalog: Value = serde_json::from_str(crate::CATALOG).unwrap();
     let missing = json!({"removed":false});
     let (agent, asset) = match removal_asset(&catalog, params) {
         Err("not_installed") => return Ok(missing),
@@ -963,8 +970,7 @@ mod tests {
     #[test]
     fn removal_accepts_only_a_known_pin_or_the_verified_asset_shape() {
         use super::removal_asset;
-        let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(crate::CATALOG).unwrap();
         let builtin = json!({"agent_id":"pi"});
         let (_, pin) = removal_asset(&catalog, &builtin).unwrap();
         assert_eq!(catalog["adapters"]["pi"]["artifacts"][0]["sha256"], pin.sha);
@@ -1165,7 +1171,7 @@ mod tests {
     fn first_offline_import_forwards_only_a_bounded_adjacent_envelope() {
         let root = tempfile::tempdir().unwrap();
         let zip = root.path().join("adapter.zip");
-        let index = root.path().join("index.json");
+        let index = root.path().join(crate::INDEX_NAME);
         assert_eq!(super::signed_selection(&zip), Err("invalid_index"));
         for bad in [b"{}".to_vec(), vec![b' '; 65_537]] {
             std::fs::write(&index, bad).unwrap();
@@ -1211,7 +1217,8 @@ mod tests {
             assert_eq!(
                 url,
                 format!(
-                    "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-x64-v{version}.zip"
+                    "https://github.com/Rovewire/Rovewire-Adapter/releases/download/v{version}/{agent}-windows-{}-v{version}.zip",
+                    crate::WINDOWS_ARCH
                 )
             );
         }
@@ -1365,8 +1372,7 @@ mod tests {
 
     #[test]
     fn signed_updates_use_the_install_release() {
-        let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../rules/catalog.json")).unwrap();
+        let catalog: serde_json::Value = serde_json::from_str(crate::CATALOG).unwrap();
         let version = catalog["catalog_version"].as_str().unwrap();
         for (agent, entry) in catalog["adapters"].as_object().unwrap() {
             assert_eq!(

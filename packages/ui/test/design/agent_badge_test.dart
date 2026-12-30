@@ -80,7 +80,7 @@ const _catalog = {
     '@qoder-ai/qodercli',
     '@qodercn-ai/qoderclicn',
   ],
-  'ZCode': ['zcode', 'Z Code', 'zcode-windows-x64.exe'],
+  'ZCode': ['zcode', 'Z Code', 'zcode-windows-x64.exe', 'zcode-windows-arm64.exe'],
 };
 final _families = _catalog.keys;
 

@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell on Windows' }
+if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell on Windows' }
 $root = (Resolve-Path "$PSScriptRoot\..\..\..\..").ProviderPath
 $tools = "$root\scripts\distribution"
 $pub = "$root\apps\desktop\shared\update-public-keys\adapter-index-public.pem"
@@ -29,7 +29,11 @@ if (($DevelopmentOverride -or $TestUpgradeChain) -and !$TestRoot) { throw 'Test 
 if ((& $compiler --version) -cne '7.1.1' -or $LASTEXITCODE) { throw 'Use the pinned Inno Setup 7.1.1 compiler' }
 $defines = @("--define=BrandDir=$root\assets\brand\kit\02-Icon-sizes")
 $product = 'Rovewire'
-$installerBase = "Rovewire-$ReleaseVersion-windows-amd64-setup"
+$arch = node -p 'process.arch'
+if ($arch -cnotin 'x64','arm64') { throw 'Unsupported Windows architecture' }
+$target = if ($arch -eq 'arm64') { 'arm64' } else { 'amd64' }
+$defines += "--define=TargetArch=$arch"
+$installerBase = "Rovewire-$ReleaseVersion-windows-$target-setup"
 if ($TestRoot) {
     $TestRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestRoot)
     if ($TestRoot -notmatch '^[A-Za-z]:\\' -or $TestRoot -match '[{}";]' -or (Test-Path -LiteralPath $TestRoot) -or

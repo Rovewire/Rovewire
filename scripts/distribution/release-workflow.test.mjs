@@ -34,26 +34,28 @@ test('upgrades gate the production build and its own installation gates upload',
   assert(commands.indexOf(builds[0]) < commands.indexOf(check));
   assert(commands.indexOf(check) < commands.indexOf(builds[1]));
   const production = commands.find(line => line.startsWith('& ./scripts/distribution/verify-release-install.ps1 '));
-  assert.match(production, /\$assetsDir "Rovewire-\$env:RELEASE_VERSION-windows-amd64-setup\.exe".*-Zip \$env:PORTABLE_ZIP -ReleaseVersion \$env:RELEASE_VERSION/);
+  assert.match(production, /\$assetsDir "Rovewire-\$env:RELEASE_VERSION-windows-\$env:LABEL-setup\.exe".*-Zip \$env:PORTABLE_ZIP -ReleaseVersion \$env:RELEASE_VERSION/);
   assert(commands.indexOf(builds[1]) < commands.indexOf(production));
   assert(commands.indexOf(production) < commands.findIndex(line => line.includes('assets_dir=')));
 });
 
-test('dry runs upload the raw installer and publishing requires a verified single-asset draft', () => {
-  const dry = stepContaining('actions/upload-artifact@');
-  assert.match(dry, /if: steps.version.outputs.dry_run == 'true'/);
-  assert.match(dry, /path: \$\{\{ steps.assets.outputs.installer_path \}\}/);
-  assert.match(dry, /archive: false/);
+test('both native installers and a verified draft gate publishing', () => {
+  assert.match(workflow, /runner: windows-2022, arch: x64, label: amd64, rust: x86_64/);
+  assert.match(workflow, /runner: windows-11-arm, arch: arm64, label: arm64, rust: aarch64/);
+  assert.match(workflow, /release:\r?\n    needs: build/);
+  const upload = stepContaining('actions/upload-artifact@');
+  assert.match(upload, /matrix.label .*?-setup.exe/);
+  assert.match(upload, /archive: false/);
+  const collect = stepContaining('actions/download-artifact@');
+  assert.match(collect, /skip-decompress: true/);
+  assert.match(collect, /digest-mismatch: error/);
   const create = stepContaining('gh release create ');
   const verify = stepContaining('gh release download $tag ');
   const publish = stepContaining('gh release edit ');
-  for (const step of [create, verify, publish]) {
-    assert.match(step, /if: steps.version.outputs.dry_run == 'false'/);
-  }
-  assert.match(create, /INSTALLER_PATH: \$\{\{ steps.assets.outputs.installer_path \}\}/);
-  assert.match(create, /gh release create \$tag --draft --target \$env:COMMIT --title \$env:RELEASE_VERSION --notes-file \(Join-Path \$env:METADATA_DIR 'release-notes\.md'\) \$env:INSTALLER_PATH$/m);
+  for (const step of [create, verify, publish]) assert.match(step, /if: needs.build.outputs.dry == 'false'/);
+  assert.match(create, /gh release create .*--draft --target .*--notes-file .* @paths/);
   assert.doesNotMatch(workflow, /gh release upload /);
-  assert.match(verify, /gh release view .*--json 'isDraft,tagName,assets,body'/);
+  assert.match(verify, /--json 'isDraft,tagName,assets,body,targetCommitish'/);
   assert.match(verify, /build-release-manifest\.mjs .*--verify-dir \$verifyDir --draft \$draft/);
   assert(steps.indexOf(create) < steps.indexOf(verify));
   assert(steps.indexOf(verify) < steps.indexOf(publish));
@@ -65,8 +67,8 @@ test('only a main build with matching provenance on the downloaded installer can
   assert(preflight.includes('"$GITHUB_SHA" != "$(git rev-parse HEAD)"'));
   const attest = stepContaining('uses: actions/attest@');
   assert.match(attest, /uses: actions\/attest@[0-9a-f]{40} /);
-  assert.match(attest, /if: steps.version.outputs.dry_run == 'false'/);
-  assert(attest.includes('subject-path: ${{ steps.assets.outputs.installer_path }}'));
+  assert.match(attest, /if: needs.build.outputs.dry == 'false'/);
+  assert(attest.includes('subject-path: installers/*.exe'));
   assert.match(workflow, /^  id-token: write$/m);
   assert.match(workflow, /^  attestations: write$/m);
   assert(steps.indexOf(stepContaining('Release installer verification failed')) < steps.indexOf(attest));
@@ -74,7 +76,7 @@ test('only a main build with matching provenance on the downloaded installer can
   const verify = stepContaining('gh attestation verify ');
   assert.equal(verify,stepContaining('gh release download $tag '));
   assert(verify.includes('BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}'));
-  assert(verify.includes('$download = Join-Path $verifyDir ([IO.Path]::GetFileName($env:INSTALLER_PATH))'));
+  assert(verify.includes('foreach ($download in (Get-ChildItem "$verifyDir/*.exe"'));
   assert(verify.includes('"$env:GITHUB_REPOSITORY/.github/workflows/release.yml"'));
   assert(verify.includes('gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners'));
   assert(verify.indexOf('gh attestation verify ') < verify.indexOf("if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }"));

@@ -137,6 +137,7 @@ void main() {
       await click(t, '离线导入');
       expect(h.calls.last.$2, {'action': 'offline', 'id': 'installation-1'});
       expect(find.textContaining('index.json'), findsOneWidget);
+      expect(find.textContaining('index-arm64.json'), findsOneWidget);
       expect(find.textContaining('private'), findsNothing);
       await click(t, '连接');
       expect(h.calls.last.$2, {'action': 'connect', 'id': 'installation-1'});

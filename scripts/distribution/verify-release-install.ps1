@@ -12,10 +12,10 @@ Set-StrictMode -Version Latest
 # Local and self-hosted testing must use the isolated verify-installer.ps1.
 if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or
+    $env:RUNNER_ARCH -cnotin 'X64','ARM64' -or $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or
     $env:RUNNER_TEMP -notmatch '^[A-Za-z]:\\' -or !$env:GITHUB_WORKSPACE -or
     $PSCommandPath -ne (Join-Path $env:GITHUB_WORKSPACE 'scripts\distribution\verify-release-install.ps1')) {
-    throw 'Production installation checks require a fresh GitHub-hosted Windows x64 runner'
+    throw 'Production installation checks require a fresh GitHub-hosted Windows x64 or ARM64 runner'
 }
 . "$PSScriptRoot\installer-checks.ps1"
 
@@ -29,8 +29,9 @@ foreach ($file in $setup,$payload) {
         throw 'Expected regular release inputs in the runner temporary directory'
     }
 }
+$target = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'amd64' }
 $info = $setup.VersionInfo
-if ($setup.Name -cne "Rovewire-$ReleaseVersion-windows-amd64-setup.exe" -or
+if ($setup.Name -cne "Rovewire-$ReleaseVersion-windows-$target-setup.exe" -or
     @(Get-ChildItem -LiteralPath $setup.DirectoryName -Force).Count -ne 1 -or
     $info.ProductName.TrimEnd() -cne 'Rovewire' -or $info.ProductVersion.TrimEnd() -cne $ReleaseVersion -or
     $info.FileVersion.TrimEnd() -cne $ReleaseVersion -or $info.OriginalFilename -eq 'Rovewire.exe') {
@@ -102,6 +103,42 @@ try {
     Get-VerifiedPayloadFiles -Program $program -Zip $payload.FullName -Exact -ReleaseVersion $ReleaseVersion | Out-Null
     foreach ($link in $desktop,$start) { Test-InstallerShortcut -Path $link -Program $program }
     Write-Host 'PASS - the same release repaired a changed service and a missing offline index while retaining user data'
+
+    # The hosted account was empty at entry. Force an ordinary close rather
+    # than minimizing to the notification area on this disposable profile.
+    $prefs = Join-Path $data 'workbench'
+    [IO.Directory]::CreateDirectory($prefs) | Out-Null
+    [IO.File]::WriteAllText("$prefs\rw-preferences-v1.json",'{"closeBehavior":"exit"}')
+    $info = [Diagnostics.ProcessStartInfo]::new("$program\Rovewire.exe")
+    $info.UseShellExecute = $false
+    $info.WorkingDirectory = $temp
+    $info.Environment['PATH'] = "$env:SystemRoot\System32"
+    $owner = [Diagnostics.Process]::Start($info)
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            if ($owner.WaitForExit(200)) { throw "Launcher exited during startup ($($owner.ExitCode))" }
+            if ($clock.Elapsed.TotalSeconds -gt 90) { throw 'Timed out waiting for installed window and Gateway' }
+            $window = @(Get-Process -Name RovewireWindow -ErrorAction Ignore |
+                Where-Object { $_.Path -eq "$program\app\RovewireWindow.exe" -and $_.MainWindowHandle -ne 0 })
+            $ready = $window.Count -eq 1 -and $window[0].Responding -and
+                (Test-Path "$data\logs\service.log") -and
+                (Select-String -LiteralPath "$data\logs\service.log" -SimpleMatch 'gateway ready' -Quiet)
+        } until ($ready)
+        $nodes = @(Get-Process -Name node -ErrorAction Ignore | Where-Object Path -EQ "$program\runtime\node.exe")
+        $gateways = @(Get-Process -Name rovewire-gateway -ErrorAction Ignore |
+            Where-Object Path -EQ "$program\runtime\rovewire-gateway.exe")
+        if ($nodes.Count -ne 1 -or $gateways.Count -ne 2) { throw 'Unexpected installed runtime processes' }
+        foreach ($process in $window + $nodes + $gateways) { $null = $process.Handle }
+        if (!$window[0].CloseMainWindow()) { throw 'The installed window could not close' }
+        foreach ($process in @($owner) + $window + $nodes + $gateways) {
+            if (!$process.WaitForExit(30000)) { throw "Process $($process.Id) survived exit" }
+        }
+        if ($owner.ExitCode -or $window[0].ExitCode -or $nodes[0].ExitCode) { throw 'Abnormal desktop exit' }
+        Write-Host "PASS - installed $target launcher, responsive Flutter window, bundled Node, Gateway and shutdown"
+    } finally {
+        if (!$owner.HasExited) { $owner.Kill($true); $owner.WaitForExit(10000) | Out-Null }
+    }
 } finally {
     Invoke-InstallerCheck -Exe $uninstaller -Log "$temp\rovewire-release-uninstall.log"
 }
@@ -113,10 +150,8 @@ if ((Test-Path -LiteralPath $maintenance) -and @(Get-ChildItem -LiteralPath $mai
     throw 'Uninstall left behind maintenance files'
 }
 if ([IO.File]::ReadAllText($marker) -cne $token) { throw 'Silent uninstall lost or changed user data' }
-# Remove only the fixture we created. Nonrecursive deletion fails on unexpected contents.
+# The application's new settings remain on this disposable hosted VM.
 [IO.File]::Delete($marker)
-[IO.Directory]::Delete($config)
-[IO.Directory]::Delete($data)
 if ((Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash -cne $digest) {
     throw 'Production installer changed during verification'
 }

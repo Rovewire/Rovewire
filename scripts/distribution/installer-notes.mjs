@@ -2,7 +2,20 @@ import assert from 'node:assert/strict';
 
 // Both languages describe the same manifest entry. The adapter count is a
 // catalog count, not a claim that individual ZIPs ship inside the installer.
-export function installerInstructions(entry) {
+export function installerInstructions(entries) {
+  const copies = entries.map(instructions);
+  const section = (lang, title, end) => [
+    title, ...copies.map(copy => copy[lang]), end,
+  ].join('\n\n');
+  return {
+    en: section('en', '## English', '### Commits by category'),
+    zh: section('zh', '## 简体中文', '### 提交分类统计'),
+  };
+}
+
+function instructions(entry) {
+  const label = entry.arch === 'amd64' ? 'x64' : 'ARM64';
+  const index = entry.arch === 'amd64' ? 'index.json' : 'index-arm64.json';
   const { version, name, url, sha256, bundled_adapters: adapters } = entry;
   const repository = 'Rovewire/Rovewire';
   const releases = `https://github.com/${repository}/releases`;
@@ -23,8 +36,7 @@ export function installerInstructions(entry) {
   const cli = '[GitHub CLI](https://cli.github.com/)';
   return {
     en: [
-      '## English',
-      `### Rovewire ${version} for Windows x64`,
+      `### Rovewire ${version} for Windows ${label}`,
       '**Windows may show “Unknown publisher”.** This installer has no Authenticode publisher signature. Keep Windows protections enabled.',
       `Download only from the [official Rovewire GitHub Release](${page}).`,
       `[Download ${name}](${url})`,
@@ -43,13 +55,11 @@ export function installerInstructions(entry) {
       '**Do not run the installer if either check fails or cannot be completed.**',
       '#### Install or upgrade',
       'Run the installer to choose a folder. For upgrades, keep the previous folder. If you used a ZIP, exit Rovewire from Settings and select the extracted folder containing the original Rovewire.exe.',
-      `[Adapter ${version}](${release}) lists ${count} agents. To import an adapter offline, save your agent’s Windows x64 ZIP and ` +
-        '`index.json` from that release in the same folder. Adapter updates still require a signed index. Select the ZIP in Rovewire. Install the agent separately and sign in if required.',
-      '### Commits by category',
+      `[Adapter ${version}](${release}) lists ${count} agents. To import an adapter offline, save your agent’s Windows ${label} ZIP and ` +
+        '`' + index + '` from that release in the same folder. Adapter updates still require a signed index. Select the ZIP in Rovewire. Install the agent separately and sign in if required.',
     ].join('\n\n'),
     zh: [
-      '## 简体中文',
-      `### Windows x64 版 Rovewire ${version}`,
+      `### Windows ${label} 版 Rovewire ${version}`,
       '**Windows 可能显示“未知发布者”。** 此安装器未使用 Authenticode 进行发布者签名。请保持 Windows 系统保护开启。',
       `请仅从 [Rovewire 官方 GitHub 发布页](${page}) 下载安装器。`,
       `[下载安装程序 ${name}](${url})`,
@@ -68,15 +78,14 @@ export function installerInstructions(entry) {
       '**任一项校验失败或无法完成时，请勿运行安装器。**',
       '#### 安装或升级',
       '运行安装程序并选择安装目录。升级时请沿用原目录。若原先使用 ZIP 版，请先从设置中退出 Rovewire，再选择包含原 Rovewire.exe 的解压目录。',
-      `[适配器 ${version}](${release}) 的目录列出 ${count} 个智能体。手动离线接入时，请将该版本中对应的 Windows x64 单包和 ` +
-        '`index.json` 放在同一目录，然后在 Rovewire 中选择该 ZIP。适配器更新仍须验证索引签名。请单独安装智能体并按需登录。',
-      '### 提交分类统计',
+      `[适配器 ${version}](${release}) 的目录列出 ${count} 个智能体。手动离线接入时，请将该版本中对应的 Windows ${label} 单包和 ` +
+        '`' + index + '` 放在同一目录，然后在 Rovewire 中选择该 ZIP。适配器更新仍须验证索引签名。请单独安装智能体并按需登录。',
     ].join('\n\n'),
   };
 }
 
-export function verifyInstallerNotes(entry, notes) {
-  const copy = installerInstructions(entry);
+export function verifyInstallerNotes(entries, notes) {
+  const copy = installerInstructions(entries);
   const sections = notes.replaceAll('\r\n', '\n').split(/(?=^## )/m);
   assert.ok(sections.length === 2 && sections[0].startsWith(copy.en + '\n\n') &&
     sections[1].startsWith(copy.zh + '\n\n'), 'Incomplete or mismatched bilingual release notes');

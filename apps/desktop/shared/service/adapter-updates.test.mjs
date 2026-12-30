@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createHash,generateKeyPairSync,sign} from 'node:crypto';
 import {AdapterUpdates, decodeIndex, rank, validVersion} from './adapter-updates.mjs';
 import {readFileSync} from 'node:fs';
-const catalog=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8'));
+const indexName=process.arch==='arm64'?'index-arm64.json':'index.json';
+const catalog=JSON.parse(readFileSync(new URL(process.arch==='arm64'?'../launcher/rules/arm64/catalog.json':'../launcher/rules/catalog.json',import.meta.url),'utf8'));
 const builtin=catalog.catalog_version;
 const {legacy,session_host}=JSON.parse(readFileSync(
   new URL('../../../../scripts/distribution/adapter-ids.json',import.meta.url),'utf8'));
@@ -17,7 +18,7 @@ function index(pi=asset) {
   return signedIndex({pi,codex:asset,dsh:asset,unknown:{}});
 }
 function signedIndex(adapters) {
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters});
+  const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters});
   return JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
 }
 function setup() {
@@ -103,7 +104,7 @@ test('initial install reports a six-part connection version, updates, and reject
     connections:{pi:{adapter_version:'0.0.1.26.1224.1'},codex:{adapter_version:'0.0.1.26.1224.1'}},
     read:id=>data.get(id) ?? null,save:(id,value)=>data.set(id,value),changed(){},
     desktop:{async invoke(_method,{asset}){ return {adapter:process.execPath,adapter_version:asset.version}; }}};
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+  const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{
     pi:{version:'0.0.1.26.1225.1',notes:'修复连接',size_bytes:42,sha256:'a'.repeat(64)},
     codex:{version:'0.0.1.26.1224.1',notes:'保持版本',size_bytes:42,sha256:'b'.repeat(64)},
   }});
@@ -126,7 +127,7 @@ test('initial install reports a six-part connection version, updates, and reject
   assert.equal(updates.snapshot().rows.find(row=>row.id==='pi').available,false);
   assert.equal(updates.current('codex'),'0.0.1.26.1224.1');
 
-  const janPayload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+  const janPayload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{
     pi:{version:'0.0.1.26.0105.1',notes:'年初版本',size_bytes:42,sha256:'c'.repeat(64)},
   }});
   const decoded=decodeIndex({payload:janPayload,signature:sign(null,Buffer.from(janPayload),privateKey).toString('base64')},keys,known);
@@ -148,7 +149,7 @@ test('latest signed release is cleared on offline or invalid version responses',
   const updates=new AdapterUpdates(m,known,keys);
   await updates.refresh();
   assert.equal(fetch.mock.calls[0].arguments[0],
-    'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json');
+    'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/'+indexName);
   assert.ok(updates.snapshot().rows[0].available);
   reply=null;
   await updates.refresh();
@@ -305,7 +306,7 @@ test('a separately installed baseline needs its exact signed release again after
   assert.deepEqual(repaired,{asset:pinned,receipt});
   assert.equal(fetch.mock.callCount(),1);
   assert.equal(fetch.mock.calls[0].arguments[0],
-    `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${builtin}/index.json`);
+    `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${builtin}/${indexName}`);
   assert.equal(data.has('update-zcode'),false);
   updates.select('zcode',repaired);
   assert.deepEqual(data.get('update-zcode'),{current:receipt,previous:null});
@@ -545,7 +546,7 @@ test('receipt repair verifies the selected release tag and leaves the latest off
   raw=index();
   assert.deepEqual(await updates.repairReceipt('pi'),{asset,receipt:JSON.parse(raw)});
   for (const call of fetch.mock.calls.slice(1))
-    assert.equal(call.arguments[0],`https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${asset.version}/index.json`);
+    assert.equal(call.arguments[0],`https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${asset.version}/${indexName}`);
   assert.deepEqual(updates.catalog.get('pi'),newer);
   assert.equal(updates.snapshot().rows[0].available,true);
   assert.equal(data.has('update-pi'),false);

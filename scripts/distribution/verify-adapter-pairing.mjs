@@ -1,3 +1,4 @@
+import { windowsTarget } from './windows-target.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -19,7 +20,7 @@ function asObject(value) {
 }
 
 export function checkAdapterPairing({
-  adapterVersion, lock, catalog, downloadedCatalog, integrationBytes, rulesDir, adaptersDir, publicKey,
+  adapterVersion, lock, catalog, downloadedCatalog, integrationBytes, rulesDir, adaptersDir, publicKey, arch = 'x64',
 }) {
   const fail = message => { throw new Error(`${message}. ${PAIRING_HINT}`); };
   const localText = Buffer.isBuffer(catalog) || typeof catalog === 'string' ? catalog.toString() : undefined;
@@ -32,7 +33,7 @@ export function checkAdapterPairing({
     fail(`Local catalog_version ${catalog?.catalog_version} does not match adapter version ${version}`);
   }
 
-  const prefix = 'rovewire-integration-v';
+  const prefix = windowsTarget(arch).integration;
   const suffix = '.zip';
   const asset = lock && typeof lock.asset === 'string' ? lock.asset : '';
   const assetVersion = asset.startsWith(prefix) && asset.endsWith(suffix) ? asset.slice(prefix.length, -suffix.length) : '';
@@ -49,7 +50,7 @@ export function checkAdapterPairing({
     fail(`Lock tag ${lock?.tag} must equal v${assetVersion} (legacy three-part locks may use adapters-v${version}) for integration asset ${lock.asset}`);
   }
   try {
-    catalogAgentIds(catalog, assetVersion, lock.tag);
+    catalogAgentIds(catalog, assetVersion, lock.tag, arch);
   } catch (error) {
     fail(error.message);
   }
@@ -78,7 +79,7 @@ export function checkAdapterPairing({
       }
     }
     if (adaptersDir) {
-      verifyAdapterDownloads({ directory: adaptersDir, publicKey, catalog, integrationBytes: bytes });
+      verifyAdapterDownloads({ directory: adaptersDir, publicKey, catalog, integrationBytes: bytes, arch });
     }
   }
   return { ok: true, adapterVersion: version };
@@ -87,6 +88,7 @@ export function checkAdapterPairing({
 if (import.meta.main) {
   const defaultRoot = resolve(import.meta.dirname, '../..');
   const { values } = parseArgs({ options: {
+    arch: { type: 'string', default: process.arch },
     'adapter-version': { type: 'string' },
     'integration': { type: 'string' },
     'adapters-dir': { type: 'string' },
@@ -95,11 +97,13 @@ if (import.meta.main) {
   } });
   const root = resolve(values.root || defaultRoot);
   try {
-    const lock = JSON.parse(readFileSync(join(root, 'apps/desktop/shared/adapter-assets.lock.json'), 'utf8'));
-    const rulesDir = join(root, 'apps/desktop/shared/launcher/rules');
+    const target = windowsTarget(values.arch);
+    const lock = JSON.parse(readFileSync(join(root, 'apps/desktop/shared', target.lock), 'utf8'));
+    const rulesDir = join(root, 'apps/desktop/shared', target.rules);
     const catalog = readFileSync(join(rulesDir, 'catalog.json'));
     const adaptersDir = values['adapters-dir'];
     const result = checkAdapterPairing({
+      arch: values.arch,
       adapterVersion: values['adapter-version'],
       lock,
       catalog,

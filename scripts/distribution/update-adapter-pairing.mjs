@@ -1,3 +1,4 @@
+import { windowsTarget } from './windows-target.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,19 +50,21 @@ export function resolveReleaseVersion({ root, adapterVersion, releaseVersion }) 
   return resolved;
 }
 
-export function updatePairing({ root, adapterVersion, releaseVersion, fromDir }) {
+export function updatePairing({ root, adapterVersion, releaseVersion, fromDir, arch = 'x64' }) {
+  const target = windowsTarget(arch);
   root = resolve(root);
   fromDir = resolve(fromDir);
-  const lockPath = join(root, 'apps/desktop/shared/adapter-assets.lock.json');
-  const rulesDir = join(root, 'apps/desktop/shared/launcher/rules');
-  const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
-  const releaseCatalogText = readFileSync(join(fromDir, 'catalog.json'), 'utf8');
+  const shared = join(root, 'apps/desktop/shared');
+  const lockPath = join(shared, target.lock);
+  const rulesDir = join(shared, target.rules);
+  const lock = JSON.parse(readFileSync(join(shared, 'adapter-assets.lock.json'), 'utf8'));
+  const releaseCatalogText = readFileSync(join(fromDir, target.catalog), 'utf8');
   if (!adapterVersion) adapterVersion = JSON.parse(releaseCatalogText).catalog_version;
   if (!VERSION_RE.test(adapterVersion || '')) {
     throw new Error(`Invalid or missing adapter version: ${adapterVersion}`);
   }
   releaseVersion = resolveReleaseVersion({ root, adapterVersion, releaseVersion });
-  const assetName = 'rovewire-integration-v' + releaseVersion + '.zip';
+  const assetName = target.integration + releaseVersion + '.zip';
   const zipBytes = readFileSync(join(fromDir, assetName));
   const sha256 = createHash('sha256').update(zipBytes).digest('hex');
   const bytes = zipBytes.length;
@@ -74,17 +77,24 @@ export function updatePairing({ root, adapterVersion, releaseVersion, fromDir })
   lock.sha256 = sha256;
   lock.r3_contract_sha256 = meta.r3_contract_sha256;
   // Finish validating all rules, IDs and download targets before writing any pin.
-  checkAdapterPairing({ adapterVersion, lock, catalog });
-  if (existsSync(join(fromDir, 'index.json'))) {
+  checkAdapterPairing({ adapterVersion, lock, catalog, arch });
+  for (const [id, bytes] of rules) {
+    const { platforms } = JSON.parse(bytes);
+    if (!Array.isArray(platforms) || platforms.length !== 1 || platforms[0].os !== 'windows' ||
+        (id !== 'dsh' && platforms[0].arch !== arch)) throw Error('Discovery target mismatch for ' + id);
+  }
+  if (existsSync(join(fromDir, target.index))) {
     const publicKey = readFileSync(join(root, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'));
-    verifyAdapterDownloads({ directory: fromDir, catalog, publicKey, integrationBytes: zipBytes });
+    verifyAdapterDownloads({ directory: fromDir, catalog, publicKey, integrationBytes: zipBytes, arch });
   } else {
+    if (arch === 'arm64') throw Error('Expected signed ARM64 release');
     checkAdapterZipNames(fromDir, Object.keys(catalog.adapters), releaseVersion);
   }
-  const runtime = runtimeForDsh(JSON.parse(rules.get('dsh')));
+  const runtime = runtimeForDsh(JSON.parse(rules.get('dsh')), arch);
   const runtimeDir = join(root, 'scripts/distribution');
   mkdirSync(runtimeDir, { recursive: true });
-  writeFileSync(join(runtimeDir, 'node-windows-x64.json'), JSON.stringify(runtime, null, 2) + '\n');
+  mkdirSync(rulesDir, { recursive: true });
+  writeFileSync(join(runtimeDir, 'node-windows-' + arch + '.json'), JSON.stringify(runtime, null, 2) + '\n');
   writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n');
   writeFileSync(join(rulesDir, 'catalog.json'), catalogText);
   for (const [id, discovery] of rules) {
@@ -96,6 +106,7 @@ export function updatePairing({ root, adapterVersion, releaseVersion, fromDir })
 if (import.meta.main) {
   const defaultRoot = resolve(import.meta.dirname, '../..');
   const { values } = parseArgs({ options: {
+    arch: { type: 'string', default: 'x64' },
     'adapter-version': { type: 'string' },
     'release-version': { type: 'string' },
     'release-tag': { type: 'string' },
@@ -103,6 +114,7 @@ if (import.meta.main) {
     'root': { type: 'string' },
   } });
   const root = resolve(values.root || defaultRoot);
+  const target = windowsTarget(values.arch);
   let fromDir = values['from-dir'];
   let releaseTag = values['release-tag'];
   let adapterVersion = values['adapter-version'];
@@ -120,10 +132,10 @@ if (import.meta.main) {
       adapterVersion = releaseVersion;
     }
     if (!adapterVersion && fromDir) {
-      adapterVersion = JSON.parse(readFileSync(join(fromDir, 'catalog.json'), 'utf8')).catalog_version;
+      adapterVersion = JSON.parse(readFileSync(join(fromDir, target.catalog), 'utf8')).catalog_version;
     }
     releaseVersion = resolveReleaseVersion({ root, adapterVersion, releaseVersion });
-    const assetName = 'rovewire-integration-v' + releaseVersion + '.zip';
+    const assetName = target.integration + releaseVersion + '.zip';
     if (!fromDir) {
       releaseTag = releaseTag || 'v' + releaseVersion;
       tmpDir = mkdtempSync(join(tmpdir(), 'rovewire-adapter-pairing-'));
@@ -131,17 +143,17 @@ if (import.meta.main) {
       execFileSync('gh', [
         'release', 'download', releaseTag,
         '--repo', 'Rovewire/Rovewire-Adapter',
-        '--pattern', 'catalog.json',
+        '--pattern', target.catalog,
         '--pattern', assetName,
-        ...(signedRelease ? ['--pattern', 'index.json', '--pattern', `*-windows-x64-v${releaseVersion}.zip`] : []),
+        ...(signedRelease ? ['--pattern', target.index, '--pattern', `*-windows-${target.arch}-v${releaseVersion}.zip`] : []),
         '--dir', tmpDir,
       ], { stdio: 'inherit' });
-      if (signedRelease && !existsSync(join(tmpDir, 'index.json'))) {
-        throw new Error('The Adapter release is missing its signed index.json');
+      if (signedRelease && !existsSync(join(tmpDir, target.index))) {
+        throw new Error('The Adapter release is missing its signed ' + target.index);
       }
       fromDir = tmpDir;
     }
-    const summary = updatePairing({ root, adapterVersion, releaseVersion, fromDir });
+    const summary = updatePairing({ root, adapterVersion, releaseVersion, fromDir, arch: target.arch });
     process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
   } finally {
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });

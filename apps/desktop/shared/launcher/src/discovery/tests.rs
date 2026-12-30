@@ -1,3 +1,7 @@
+use crate::{WINDOWS_ARCH, WINDOWS_MACHINE};
+const OTHER: &str = if crate::WINDOWS_ARM64 { "x64" } else { "arm64" };
+const OTHER_MACHINE: u16 = if crate::WINDOWS_ARM64 { 0x8664 } else { 0xaa64 };
+
 use super::*;
 use crate::{
     ipc::Frame,
@@ -163,7 +167,7 @@ fn pe(machine: u16, subsystem: u16) -> Vec<u8> {
 }
 
 fn cli(file: &Path) {
-    put(file, pe(0x8664, 3));
+    put(file, pe(WINDOWS_MACHINE, 3));
 }
 
 fn zcode_meta(root: &Path, platform: &str) {
@@ -190,13 +194,13 @@ fn desktop_registration_resolves_cli_on_custom_install_volume() {
     let gui = root.join("ZCode.exe");
     let script = root.join("resources/glm/zcode.cjs");
     f.registered.push(gui.clone());
-    put(&gui, pe(0x8664, 2));
+    put(&gui, pe(WINDOWS_MACHINE, 2));
     assert!(f.find("zcode", &[], Some(&gui)).is_empty());
     put(&script, "// not executed");
     assert!(f.find("zcode", &[], Some(&script)).is_empty());
-    zcode_meta(&root, "win32-arm64");
+    zcode_meta(&root, &format!("win32-{OTHER}"));
     assert!(f.find("zcode", &[], None).is_empty());
-    zcode_meta(&root, "win32-x64");
+    zcode_meta(&root, &format!("win32-{WINDOWS_ARCH}"));
     let rows = f.find("zcode", &[], None);
     f.expect(&rows, "managed_package", &script);
     assert_eq!(rows[0]["package_root"], json!(root));
@@ -219,7 +223,7 @@ fn desktop_sidecars_never_return_the_gui() {
     ] {
         let root = f.path(id);
         let gui = root.join(desktop);
-        put(&gui, pe(0x8664, 2));
+        put(&gui, pe(WINDOWS_MACHINE, 2));
         f.registered.push(gui);
         let entry = root.join(relative);
         cli(&entry);
@@ -246,7 +250,7 @@ hermes = "hermes_cli.main:main"
     put(&manifest, project.replace("hermes_cli.main", "other.main"));
     assert!(f.find("hermes", &[], Some(&file)).is_empty());
     put(&manifest, project);
-    for invalid in [pe(0xaa64, 3), pe(0x8664, 2), b"MZ".to_vec()] {
+    for invalid in [pe(OTHER_MACHINE, 3), pe(WINDOWS_MACHINE, 2), b"MZ".to_vec()] {
         put(&file, invalid);
         assert!(f.find("hermes", &[], Some(&file)).is_empty());
     }
@@ -312,7 +316,7 @@ fn versions_exclude_staged_and_incomplete_updates() {
     let f = Fixture::new();
     let kimi = f.path("~/.kimi-code/versions/v2.10.2/kimi.exe");
     let legacy = f.path("python/Scripts/kimi.exe");
-    let mut distlib = pe(0x8664, 3);
+    let mut distlib = pe(WINDOWS_MACHINE, 3);
     distlib.extend_from_slice(b"from kimi_cli import main");
     put(&legacy, distlib);
     assert!(f.find("kimi-code", &[], Some(&legacy)).is_empty());
@@ -517,7 +521,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "opencode",
             "opencode-ai",
             "bin/opencode",
-            "opencode-windows-x64",
+            (if crate::WINDOWS_ARM64 {
+                "opencode-windows-arm64"
+            } else {
+                "opencode-windows-x64"
+            }),
             "bin/opencode.exe",
             false,
         ),
@@ -525,7 +533,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "opencode",
             "@opencode/cli",
             "bin/opencode.exe",
-            "@opencode/cli-windows-x64",
+            (if crate::WINDOWS_ARM64 {
+                "@opencode/cli-windows-arm64"
+            } else {
+                "@opencode/cli-windows-x64"
+            }),
             "bin/opencode.exe",
             true,
         ),
@@ -533,7 +545,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "cline",
             "cline",
             "bin/cline",
-            "@cline/cli-windows-x64",
+            (if crate::WINDOWS_ARM64 {
+                "@cline/cli-windows-arm64"
+            } else {
+                "@cline/cli-windows-x64"
+            }),
             "bin/cline.exe",
             false,
         ),
@@ -541,7 +557,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "kilo",
             "@kilocode/cli",
             "bin/kilo",
-            "@kilocode/cli-windows-x64-baseline",
+            (if crate::WINDOWS_ARM64 {
+                "@kilocode/cli-windows-arm64"
+            } else {
+                "@kilocode/cli-windows-x64-baseline"
+            }),
             "bin/kilo.exe",
             true,
         ),
@@ -549,7 +569,11 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "copilot",
             "@github/copilot",
             "npm-loader.js",
-            "@github/copilot-win32-x64",
+            (if crate::WINDOWS_ARM64 {
+                "@github/copilot-win32-arm64"
+            } else {
+                "@github/copilot-win32-x64"
+            }),
             "copilot.exe",
             true,
         ),
@@ -573,16 +597,16 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
         let shim = prefix.join(format!("{id}.ps1"));
         put(&shim, "not executed");
         for (owner, version, cpu, os) in [
-            ("other", "1.2.3", "x64", "win32"),
-            (dep, "1.2.4", "x64", "win32"),
-            (dep, "1.2.3", "arm64", "win32"),
-            (dep, "1.2.3", "x64", "linux"),
-            (dep, "1.2.3", "x64", "win32"),
+            ("other", "1.2.3", WINDOWS_ARCH, "win32"),
+            (dep, "1.2.4", WINDOWS_ARCH, "win32"),
+            (dep, "1.2.3", OTHER, "win32"),
+            (dep, "1.2.3", WINDOWS_ARCH, "linux"),
+            (dep, "1.2.3", WINDOWS_ARCH, "win32"),
         ] {
             let meta = json!({"name":owner, "version":version, "cpu":[cpu], "os":[os]});
             put(&platform.join("package.json"), meta.to_string());
             let rows = f.find(id, std::slice::from_ref(&prefix), None);
-            if owner == dep && version == "1.2.3" && cpu == "x64" && os == "win32" {
+            if owner == dep && version == "1.2.3" && cpu == WINDOWS_ARCH && os == "win32" {
                 f.expect(&rows, "npm", &file);
                 assert_eq!(rows[0]["version"], version);
                 assert_eq!(rows[0]["version_source"], "package.json");
@@ -805,9 +829,9 @@ fn start_menu_link_reads_local_unicode_target_only() {
     let root = f.path("应用程序/Custom Install");
     let app = root.join("ZCode.exe");
     let entry = root.join("resources/glm/zcode.cjs");
-    put(&app, pe(0x8664, 2));
+    put(&app, pe(WINDOWS_MACHINE, 2));
     put(&entry, "// not executed");
-    zcode_meta(&root, "win32-x64");
+    zcode_meta(&root, &format!("win32-{WINDOWS_ARCH}"));
     let mut link = shortcut_bytes(&app);
     let end = link.len();
     link.extend_from_slice(b"ignored command line data");
@@ -853,7 +877,7 @@ fn qoder_dispatcher_uses_the_active_copy_instead_of_retained_downloads() {
         put(&bin.join("version.txt"), "1.2.10");
         assert!(f.find("qoder", &[], Some(&shim)).is_empty());
         f.expect(&f.find("qoder", &[], Some(&retained)), "native", &retained);
-        put(&active, pe(0xaa64, 3));
+        put(&active, pe(OTHER_MACHINE, 3));
         assert!(f.find("qoder", &[], Some(&shim)).is_empty());
         cli(&active);
         f.expect(&f.find("qoder", &[], Some(&shim)), "native", &active);
@@ -1054,7 +1078,7 @@ fn selected_installations(f: &Fixture) {
     let native = f.path("工具 目录/copilot.exe");
     cli(&native);
     expect(&native, "copilot", "native", &native);
-    for invalid in [pe(0xaa64, 3), pe(0x8664, 2), b"MZ".to_vec()] {
+    for invalid in [pe(OTHER_MACHINE, 3), pe(WINDOWS_MACHINE, 2), b"MZ".to_vec()] {
         put(&native, invalid);
         assert!(scan(f, Some(&native)).is_empty());
     }
@@ -1076,9 +1100,9 @@ fn selected_installations(f: &Fixture) {
     let desktop = f.path("桌面/ZCode");
     let exe = desktop.join("ZCode.exe");
     let script = desktop.join("resources/glm/zcode.cjs");
-    put(&exe, pe(0x8664, 2));
+    put(&exe, pe(WINDOWS_MACHINE, 2));
     put(&script, "// bundled CLI");
-    zcode_meta(&desktop, "win32-x64");
+    zcode_meta(&desktop, &format!("win32-{WINDOWS_ARCH}"));
     expect(&exe, "zcode", "managed_package", &script);
 
     let shim = f.path("npm/dsh.cmd");
@@ -1147,21 +1171,22 @@ fn selected_installations(f: &Fixture) {
 
         let prefix = f.path("npm/node_modules");
         let wrapper = prefix.join("cline");
-        let platform = prefix.join("@cline/cli-windows-x64");
+        let dep = format!("@cline/cli-windows-{WINDOWS_ARCH}");
+        let platform = prefix.join(&dep);
         let entry = platform.join("bin/cline.exe");
         let meta = json!({
             "name": "cline", "version": "1.2.3", "bin": {"cline": "bin/cline"},
-            "optionalDependencies": {"@cline/cli-windows-x64": "1.2.3"}
+            "optionalDependencies": {(if crate::WINDOWS_ARM64 { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }): "1.2.3"}
         });
         put(&wrapper.join("package.json"), meta.to_string());
         let mut meta = json!({
-            "name": "@cline/cli-windows-x64", "version": "1.2.3",
-            "os": ["win32"], "cpu": ["x64"]
+            "name": (if crate::WINDOWS_ARM64 { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }), "version": "1.2.3",
+            "os": ["win32"], "cpu": [WINDOWS_ARCH]
         });
         put(&platform.join("package.json"), meta.to_string());
         cli(&entry);
         expect(&entry, "cline", "npm", &entry);
-        meta["cpu"] = json!(["arm64"]);
+        meta["cpu"] = json!([OTHER]);
         put(&platform.join("package.json"), meta.to_string());
         assert!(scan(f, Some(&entry)).is_empty());
 
@@ -1206,10 +1231,7 @@ fn picked_native_and_js_entries_revalidate_on_local_or_unc_temp() {
         for raw in SESSION_RULES {
             scanner.session_rule(&serde_json::from_str(raw).unwrap(), &dirs);
         }
-        scanner.rule(
-            serde_json::from_str(include_str!("../../rules/dsh.json")).unwrap(),
-            &dirs,
-        );
+        scanner.rule(serde_json::from_str(rule!("dsh.json")).unwrap(), &dirs);
         scanner.found
     };
     // Simulate a mapped volume without mounting a drive or contacting a server.
@@ -1261,7 +1283,7 @@ fn dsh_discovery_requires_a_paired_rule_and_an_owned_entry() {
     let entry = dir.join("lib/bin.js");
     fs::create_dir_all(entry.parent().unwrap()).unwrap();
     fs::write(&entry, "throw Error('discovery must not execute the CLI')").unwrap();
-    let mut rule: Value = serde_json::from_str(include_str!("../../rules/dsh.json")).unwrap();
+    let mut rule: Value = serde_json::from_str(rule!("dsh.json")).unwrap();
     let engines = &mut rule["platforms"][0]["identity"]["engines"];
     engines.as_object_mut().unwrap().remove("node_by_version");
     let mut pkg = json!({

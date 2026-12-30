@@ -12,6 +12,7 @@ import catalog from '../../apps/desktop/shared/launcher/rules/catalog.json' with
 
 const version = catalog.catalog_version;
 const name = `Rovewire-${version}-windows-amd64-setup.exe`;
+const arm = name.replace('amd64', 'arm64');
 const release = { releaseVersion: version, adapterVersion: version, commit: 'a'.repeat(40) };
 
 function fixture(t) {
@@ -24,23 +25,24 @@ function fixture(t) {
   bytes.write('PE\0\0', 128);
   const file = join(assetsDir, name);
   writeFileSync(file, bytes);
+  writeFileSync(join(assetsDir, arm), Buffer.concat([bytes, Buffer.of(1)]));
   return { assetsDir, file, bytes, manifest: buildReleaseManifest({ assetsDir, ...release }) };
 }
 
-test('the internal manifest describes exactly the versioned Windows installer', t => {
+test('the internal manifest describes both versioned Windows installers', t => {
   const { assetsDir, bytes, manifest } = fixture(t);
   assert.equal(manifest.repository, 'Rovewire/Rovewire');
   assert.equal(manifest.release_version, version);
   assert.equal(manifest.adapter_version, version);
   assert.equal(manifest.commit, release.commit);
-  assert.deepEqual(manifest.packages, [{
+  assert.deepEqual(manifest.packages.slice(0,1), [{
     name, kind: 'desktop-installer', agent_id: null, os: 'windows', arch: 'amd64',
     version, release_tag: 'v' + version,
     url: `https://github.com/Rovewire/Rovewire/releases/download/v${version}/${name}`,
     bundled_adapters: Object.fromEntries(Object.keys(catalog.adapters).map(id => [id, version])),
     size_bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
   }]);
-  assert.deepEqual(verifyLocalAssets(manifest, assetsDir), { ok: true, verified: 1 });
+  assert.deepEqual(verifyLocalAssets(manifest, assetsDir), { ok: true, verified: 2 });
   manifest.packages[0].bundled_adapters.dsh = '0.0.1';
   assert.throws(() => verifyLocalAssets(manifest, assetsDir), /version mismatch for dsh/);
   delete manifest.packages[0].bundled_adapters.dsh;
@@ -65,8 +67,8 @@ test('local staging and downloaded assets reject extra files, wrong names, direc
   const { assetsDir, bytes, file, manifest } = fixture(t);
   const extra = join(assetsDir, 'SHA256SUMS.txt');
   writeFileSync(extra, 'unwanted');
-  assert.throws(() => buildReleaseManifest({ assetsDir, ...release }), /exactly one release file/);
-  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly one release file/);
+  assert.throws(() => buildReleaseManifest({ assetsDir, ...release }), /exactly two release files/);
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly two release files/);
   rmSync(extra);
   writeFileSync(file, bytes.subarray(0, -1));
   assert.throws(() => verifyLocalAssets(manifest, assetsDir), /size mismatch/);
@@ -74,17 +76,17 @@ test('local staging and downloaded assets reject extra files, wrong names, direc
   writeFileSync(file, bytes);
   assert.throws(() => verifyLocalAssets(manifest, assetsDir), /SHA-256 mismatch/);
   renameSync(file, extra);
-  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly one release file/);
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly two release files/);
   rmSync(extra);
-  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly one release file/);
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly two release files/);
   mkdirSync(file);
-  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly one release file/);
+  assert.throws(() => verifyLocalAssets(manifest, assetsDir), /exactly two release files/);
 });
 
 test('draft verification fails closed on extra remote assets, tag changes, wrong notes and public releases', t => {
   const { manifest } = fixture(t);
   const notes = buildReleaseNotes({ manifest, commits: [] });
-  const draft = { isDraft: true, tagName: 'v' + version, assets: [{ name }], body: notes.replaceAll('\n', '\r\n') };
+  const draft = { isDraft: true, targetCommitish: release.commit, tagName: 'v' + version, assets: [{ name: arm }, { name }], body: notes.replaceAll('\n', '\r\n') };
   verifyDraft(manifest, notes, draft);
   for (const change of [
     { assets: [] }, { assets: [{ name: 'wrong.exe' }] }, { assets: [{ name }, { name: 'archive.zip' }] },
@@ -100,6 +102,7 @@ test('draft verification fails closed on extra remote assets, tag changes, wrong
     english + '## 简体中文' + chinese.replace(entry.url, 'wrong'),
     english + '## 简体中文' + chinese.replace(entry.sha256, '0'.repeat(64)),
     english + '## 简体中文' + chinese.replace('Rovewire ' + version, 'Rovewire 0.0.1'),
+    notes.replace('index-arm64.json', 'wrong.json'), notes.replace(arm, 'wrong.exe'),
     notes.replace('index.json', 'wrong.json'), notes.replace('### 提交分类统计', ''),
     notes.replace('Unknown publisher', ''), notes.replace('未知发布者', ''),
     notes.replace('gh attestation verify', 'omitted'),
@@ -127,16 +130,17 @@ test('CLI verifies a draft using local checksums while only the installer travel
   execFileSync(process.execPath, [join(import.meta.dirname, '../generate-release-notes.mjs'),
     '--commits-json', input, '--metadata-dir', metadata]);
   assert.deepEqual(readdirSync(metadata).sort(), ['release-manifest.json', 'release-notes.md']);
-  assert.deepEqual(readdirSync(assetsDir), [name]);
+  assert.deepEqual(readdirSync(assetsDir).sort(), [name, arm].sort());
   const body = readFileSync(join(metadata, 'release-notes.md'), 'utf8');
   assert.ok(body.includes(createHash('sha256').update(bytes).digest('hex')));
   const draft = join(root, 'draft.json');
-  writeFileSync(draft, JSON.stringify({ isDraft: true, tagName: 'v' + version, assets: [{ name }], body }));
+  writeFileSync(draft, JSON.stringify({ isDraft: true, targetCommitish: release.commit, tagName: 'v' + version, assets: [{ name: arm }, { name }], body }));
   mkdirSync(verifyDir);
   writeFileSync(join(verifyDir, name), bytes);
+  writeFileSync(join(verifyDir, arm), readFileSync(join(assetsDir, arm)));
   const verify = () => cli('--verify-dir', verifyDir, '--draft', draft);
-  assert.deepEqual(JSON.parse(verify()), { ok: true, verified: 1 });
-  const changed = { isDraft: true, tagName: 'v' + version, assets: [{ name }], body: body.replace('离线接入', 'changed') };
+  assert.deepEqual(JSON.parse(verify()), { ok: true, verified: 2 });
+  const changed = { isDraft: true, targetCommitish: release.commit, tagName: 'v' + version, assets: [{ name: arm }, { name }], body: body.replace('离线接入', 'changed') };
   writeFileSync(draft, JSON.stringify(changed));
   assert.throws(verify, /Draft release notes differ/);
   writeFileSync(draft, JSON.stringify({ ...changed, body }));

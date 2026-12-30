@@ -120,7 +120,7 @@ function makeFromDir(dir, version = VERSION, overrides = {}) {
   for (const id of ids) {
     const rule = id === 'dsh'
       ? JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/shared/launcher/rules/dsh.json'), 'utf8'))
-      : { schema_version: 1, agent_id: id, adapter_id: id, display_name: id };
+      : { schema_version: 1, agent_id: id, adapter_id: id, display_name: id, platforms: [{ os: 'windows', arch: 'x64' }] };
     entries.set(`discovery/${id}.json`, Buffer.from(JSON.stringify(rule) + '\n'));
   }
   overrides.edit?.(entries);
@@ -623,7 +623,7 @@ test('updatePairing CLI --from-dir updates by six-part version and offline verif
     assert.equal(out.releaseVersion, VERSION);
     assert.equal(out.tag, 'v' + VERSION);
     assert.equal(out.asset, fixture.assetName);
-    const verified = execFileSync(process.execPath, [verifyScript, '--root', root, '--integration', join(from, fixture.assetName), '--catalog', join(from, 'catalog.json')], { encoding: 'utf8' });
+    const verified = execFileSync(process.execPath, [verifyScript, '--arch', 'x64', '--root', root, '--integration', join(from, fixture.assetName), '--catalog', join(from, 'catalog.json')], { encoding: 'utf8' });
     assert.deepEqual(JSON.parse(verified), { ok: true, adapterVersion: VERSION });
     const explicit = updatePairing({ root, adapterVersion: VERSION, releaseVersion: VERSION, fromDir: from });
     assert.equal(explicit.releaseVersion, VERSION);

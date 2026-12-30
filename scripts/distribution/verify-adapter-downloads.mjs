@@ -1,3 +1,4 @@
+import { windowsTarget } from './windows-target.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -6,7 +7,8 @@ import { decodeIndex, rank, validVersion } from '../../apps/desktop/shared/servi
 import { readStoredZipEntries, requireEntry } from './adapter-archive.mjs';
 import { bundledAgentIds, catalogAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkAdapterRuntime, readIntegrationRuntime } from './common-runtime.mjs';
-import node from './node-windows-x64.json' with { type: 'json' };
+import armNode from './node-windows-arm64.json' with { type: 'json' };
+import x64Node from './node-windows-x64.json' with { type: 'json' };
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -33,20 +35,20 @@ export const SESSION_HOST_MODULES = Object.freeze([
   'turn', 'zcode-projection', 'zcode-rpc', 'zcode',
 ].map(name => 'session-host/' + name + '.mjs'));
 
-function checkPackage(bytes, id, version, runtime) {
+function checkPackage(bytes, id, version, runtime, arch) {
   const files = readStoredZipEntries(bytes, { requireDirectory: true });
   const adapter = JSON.parse(requireEntry(files, 'adapter.json'));
   const pkg = JSON.parse(requireEntry(files, 'package.json'));
   assert.equal(pkg.version, version, id + ' package version');
   for (const [field, expected] of Object.entries({
-    agent_id: id, adapter_id: id, version, platform: 'windows', arch: 'x64', entry: 'launch.mjs',
+    agent_id: id, adapter_id: id, version, platform: 'windows', arch, entry: 'launch.mjs',
     protocol_revision: 3, launch_contract: 1, runtime: 'node',
   })) {
     assert.equal(adapter[field], expected, id + ' adapter.json ' + field);
   }
   const minimum = adapter.min_node_version;
   assert.ok(typeof minimum === 'string' && validVersion.test(minimum) && minimum.split('.').length === 3 &&
-    rank(minimum) <= rank(node.version), id + ' requires an incompatible Node.js runtime');
+    rank(minimum) <= rank((arch === 'arm64' ? armNode : x64Node).version), id + ' requires an incompatible Node.js runtime');
   requireEntry(files, 'launch.mjs');
   checkAdapterRuntime(files, id, runtime);
   if (SESSION_HOST_IDS.includes(id)) {
@@ -65,9 +67,9 @@ function checkPackage(bytes, id, version, runtime) {
 
 // Development directories may omit the independent downloads. In either
 // mode, inspect every ZIP, including other versions and case variants.
-export function checkAdapterZipNames(directory, ids, version, { requireAll = false } = {}) {
-  const expected = new Set(ids.map(id => `${id}-windows-x64-v${version}.zip`));
-  const integration = `rovewire-integration-v${version}.zip`;
+export function checkAdapterZipNames(directory, ids, version, { requireAll = false, arch = 'x64' } = {}) {
+  const expected = new Set(ids.map(id => `${id}-windows-${arch}-v${version}.zip`));
+  const integration = `${windowsTarget(arch).integration}${version}.zip`;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     if (!/\.zip$/i.test(entry.name)) continue;
     assert.ok(entry.isFile() && (entry.name === integration || expected.delete(entry.name)),
@@ -78,11 +80,11 @@ export function checkAdapterZipNames(directory, ids, version, { requireAll = fal
 
 // A release must publish every catalog ZIP at the URL the launcher derives.
 // Runtime updates remain independent and can select just one signed entry.
-export function verifyAdapterDownloads({ directory, catalog, publicKey, integrationBytes }) {
+export function verifyAdapterDownloads({ directory, catalog, publicKey, integrationBytes, arch = 'x64' }) {
   const version = catalog.catalog_version;
   assert.ok(typeof version === 'string' && validVersion.test(version) && version.split('.').length === 6,
     'Signed downloads require a six-part release version');
-  const ids = catalogAgentIds(catalog, version);
+  const ids = catalogAgentIds(catalog, version, undefined, arch);
   // Use the very bytes checked against the lock or about to be pinned. A
   // second integration ZIP in the downloads directory is not a reference.
   assert.ok(integrationBytes, 'Signed downloads require the paired integration ZIP');
@@ -90,13 +92,13 @@ export function verifyAdapterDownloads({ directory, catalog, publicKey, integrat
   assert.deepEqual(JSON.parse(requireEntry(integration, 'catalog.json')), catalog,
     'Integration catalog.json differs from the paired catalog');
   const runtime = readIntegrationRuntime(integration, ids);
-  const index = readFileSync(join(directory, 'index.json'));
+  const index = readFileSync(join(directory, windowsTarget(arch).index));
   assert.ok(index.length <= 65536, 'Update index exceeds the desktop download limit');
   const envelope = JSON.parse(index);
-  const signed = decodeIndex(envelope, [publicKey], ids);
+  const signed = decodeIndex(envelope, [publicKey], ids, arch);
   assert.deepEqual(bundledAgentIds(JSON.parse(envelope.payload).adapters), ids, 'Index and catalog IDs differ');
-  const suffix = `-windows-x64-v${version}.zip`;
-  checkAdapterZipNames(directory, ids, version, { requireAll: true });
+  const suffix = `-windows-${arch}-v${version}.zip`;
+  checkAdapterZipNames(directory, ids, version, { requireAll: true, arch });
   let sessionHost;
   for (const id of ids) {
     const asset = signed.get(id);
@@ -108,7 +110,7 @@ export function verifyAdapterDownloads({ directory, catalog, publicKey, integrat
     assert.equal(statSync(file).size, asset.size_bytes, id + ' ZIP size');
     const bytes = readFileSync(file);
     assert.equal(sha256(bytes), asset.sha256, id + ' ZIP SHA-256');
-    const modules = checkPackage(bytes, id, version, runtime);
+    const modules = checkPackage(bytes, id, version, runtime, arch);
     if (modules) {
       sessionHost ??= modules;
       assert.deepEqual(modules, sessionHost, id + ' must ship the same complete session host');

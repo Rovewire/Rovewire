@@ -15,18 +15,20 @@ $Integration = (Resolve-Path -LiteralPath $Integration).ProviderPath
 $NodeExe = (Resolve-Path -LiteralPath $NodeExe).ProviderPath
 $NodeLicense = (Resolve-Path -LiteralPath $NodeLicense).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
-$zip = "$OutDir\Rovewire-windows-x64.zip"
+$arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+if ($arch -cnotin 'x64','arm64') { throw 'Unsupported Windows architecture' }
+$zip = "$OutDir\Rovewire-windows-$arch.zip"
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$OutDir\SHA256SUMS")) {
     throw 'Use a fresh output directory'
 }
 if (!$Dumpbin) {
     $Dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
     if (!$Dumpbin) {
-        $Dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' |
+        $Dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Host$arch\$arch\dumpbin.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     }
 }
-if (!$Dumpbin) { throw 'Supply -Dumpbin from the x64 MSVC toolchain' }
+if (!$Dumpbin) { throw 'Supply -Dumpbin from the MSVC toolchain' }
 
 function Assert-InputFile($Path, $Size, $Digest) {
     if ((Get-Item -LiteralPath $Path).Length -ne $Size -or
@@ -34,8 +36,10 @@ function Assert-InputFile($Path, $Size, $Digest) {
         throw "Length or SHA-256 mismatch for $Path"
     }
 }
-$node = Get-Content -Raw "$tools\node-windows-x64.json" | ConvertFrom-Json
-$lock = Get-Content -Raw "$root\apps\desktop\shared\adapter-assets.lock.json" | ConvertFrom-Json
+$node = Get-Content -Raw "$tools\node-windows-$arch.json" | ConvertFrom-Json
+$shared = "$root\apps\desktop\shared"
+if ($arch -eq 'arm64') { $shared += '\launcher\rules\arm64' }
+$lock = Get-Content -Raw "$shared\adapter-assets.lock.json" | ConvertFrom-Json
 Assert-InputFile $NodeExe $node.bytes $node.sha256
 Assert-InputFile $NodeLicense $node.license_bytes $node.license_sha256
 Assert-InputFile $Integration $lock.bytes $lock.sha256
@@ -62,7 +66,7 @@ try {
         if ($LASTEXITCODE) { throw 'Flutter Windows build failed' }
     } finally { Pop-Location }
     $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $root) } else { "$root\target" }
-    $msvc = '+stable-x86_64-pc-windows-msvc'
+    $msvc = if ($arch -eq 'arm64') { '+stable-aarch64-pc-windows-msvc' } else { '+stable-x86_64-pc-windows-msvc' }
     # Do not require the Visual C++ Redistributable on the target PC.
     $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static' + [char]31 + '-Clink-arg=/Brepro'
     cargo $msvc build --manifest-path apps/desktop/windows/Cargo.toml --target-dir $target --release --locked

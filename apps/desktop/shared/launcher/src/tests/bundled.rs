@@ -10,11 +10,10 @@ fn fixture() -> (Mock, Value) {
     let root = m.layout().resources();
     let dir = root.join("adapters");
     fs::create_dir(&dir).unwrap();
-    let frozen = include_str!("../../rules/catalog.json").replace("\r\n", "\n");
+    let frozen = crate::CATALOG.replace("\r\n", "\n");
     let catalog: Value = serde_json::from_str(&frozen).unwrap();
     fs::write(root.join("catalog.json"), &frozen).unwrap();
-    let lock: Value =
-        serde_json::from_str(include_str!("../../../adapter-assets.lock.json")).unwrap();
+    let lock: Value = serde_json::from_str(crate::ADAPTER_LOCK).unwrap();
     let mut build = json!({
         "version":catalog["catalog_version"], "adapter_sha":lock["commit"],
         "adapter_sha256":lock["sha256"], "r3_contract_sha256":lock["r3_contract_sha256"],
@@ -245,7 +244,7 @@ fn package(asset: &Value, agent: &str) -> Vec<u8> {
         "adapter.json",
         &json!({
             "version":asset["version"],"agent_id":agent,"adapter_id":agent,
-            "platform":"windows","arch":"x64","entry":"launch.mjs","protocol_revision":3,
+            "platform":"windows","arch":crate::WINDOWS_ARCH,"entry":"launch.mjs","protocol_revision":3,
             "launch_contract":1,"min_node_version":"22.0.0","runtime":"node"
         })
         .to_string(),

@@ -1,0 +1,15 @@
+{
+  "version": "3.50.2",
+  "revision": "7ba05ddf9b7af365a5d690bd7c42718d74a17a75",
+  "engineRevision": "243fd893673d44defeb76ee3f6d310a5f386b419",
+  "files": {
+    "app/flutter_windows.dll": {
+      "bytes": 19742720,
+      "sha256": "4974f8695087e83e55b7199aa18653e06f859198615a8560259da23910d19556"
+    },
+    "app/data/icudtl.dat": {
+      "bytes": 864880,
+      "sha256": "325a86063d26334c2eabe1743cea073b612540fbf3d8fc2ef0b5708e3763a8c7"
+    }
+  }
+}

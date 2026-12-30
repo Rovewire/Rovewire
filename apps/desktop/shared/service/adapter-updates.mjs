@@ -2,14 +2,15 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 
 const trusted = []; // Replaced only during portable assembly.
-const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json';
+const indexName = process.arch === 'arm64' ? 'index-arm64.json' : 'index.json';
+const indexUrl = 'https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/' + indexName;
 export const validVersion = /^[0-9]{1,6}(\.[0-9]{1,6}){0,5}$/;
 let builtinCache;
 function builtinCatalog() {
   if (builtinCache) return builtinCache;
   // Portable assembly copies the launcher's frozen catalog into resources.
   // A signed index can contain more agents at that very same version.
-  for (const directory of ['../resources', '../launcher/rules']) {
+  for (const directory of ['../resources', process.arch === 'arm64' ? '../launcher/rules/arm64' : '../launcher/rules']) {
     try {
       if (!lstatSync(new URL(directory,import.meta.url)).isDirectory()) continue;
       const file=new URL(directory+'/catalog.json',import.meta.url);
@@ -34,14 +35,14 @@ export const rank = version => {
 const invalid = () => { throw Error('invalid_index'); };
 const failure = code => Object.assign(Error(code),{code});
 
-function verifiedIndex(envelope, keys) {
+function verifiedIndex(envelope, keys, arch = process.arch) {
   if (!envelope || typeof envelope!=='object') invalid();
   const {payload,signature}=envelope;
   if (typeof payload!=='string' || typeof signature!=='string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature) ||
       !keys.some(pem=>verify(null,Buffer.from(payload),createPublicKey(pem),Buffer.from(signature,'base64')))) invalid();
   const index=JSON.parse(payload);
   const {format,adapters}=index;
-  if (format!=='rovewire-windows-x64-r3-v1'||!adapters||typeof adapters!=='object'||Array.isArray(adapters)) invalid();
+  if (!['x64', 'arm64'].includes(arch)||format!=='rovewire-windows-'+arch+'-r3-v1'||!adapters||typeof adapters!=='object'||Array.isArray(adapters)) invalid();
   return index;
 }
 
@@ -59,12 +60,12 @@ function assetsFor(adapters,known) {
   return result;
 }
 
-export function decodeIndex(envelope, keys, known) {
-  return assetsFor(verifiedIndex(envelope,keys).adapters,known);
+export function decodeIndex(envelope, keys, known, arch = process.arch) {
+  return assetsFor(verifiedIndex(envelope,keys,arch).adapters,known);
 }
 
 async function downloadIndex(version) {
-  const url=version ? `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${version}/index.json` : indexUrl;
+  const url=version ? `https://github.com/Rovewire/Rovewire-Adapter/releases/download/v${version}/${indexName}` : indexUrl;
   const response=await fetch(url,{signal:AbortSignal.timeout(8000),cache:'no-store'});
   if (!response.ok) throw Error('offline');
   const chunks=[];
@@ -163,6 +164,20 @@ export class AdapterUpdates {
   }
   needsReceipt(id) {
     return !!this.manager.connections[id] && !this.installed.has(id) && !this.isBuiltin(id,this.current(id));
+  }
+  // A user moving from an emulated desktop can still have a valid receipt
+  // for a tag that never shipped native ZIPs. Use it only to identify that
+  // transition, never to authorize the old executable or a rollback.
+  canMigrateArchitecture(id) {
+    if (!this.#bundled.has(id) || this.installed.has(id) || this.manager.live.has(id)) return false;
+    const version=this.current(id);
+    if (!version || version.split('.').length!==6 || rank(version)>rank(this.builtinVersion)) return false;
+    try {
+      const other=process.arch==='arm64'?'x64':'arm64';
+      const receipt=this.readReceipts(id).current;
+      if (!receipt || receipt.removed===true) return false;
+      return decodeIndex(receipt,this.keys,this.known,other).get(id)?.version===version;
+    } catch { return false; }
   }
   selectedAsset(id) {
     if (!this.manager.connections[id]) return;
@@ -282,7 +297,7 @@ export class AdapterUpdates {
       for (const [name,asset] of signed) {
         const artifacts=adapters[name].artifacts;
         const pin=artifacts[0];
-        if (!Array.isArray(artifacts) || artifacts.length!==1 || pin.os!=='windows' || pin.arch!=='x64' ||
+        if (!Array.isArray(artifacts) || artifacts.length!==1 || pin.os!=='windows' || pin.arch!==process.arch ||
             pin.runtime_env!=='native' || pin.format!=='zip' || pin.entry!=='launch.mjs' ||
             Object.keys(index.adapters[name]).length!==4 || asset.version!==version ||
             asset.sha256!==pin.sha256 || asset.size_bytes!==pin.size_bytes) invalid();

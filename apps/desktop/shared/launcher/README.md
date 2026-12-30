@@ -72,8 +72,8 @@ acknowledgment the service exits. The Windows job owns the process tree.
 
 ## Native operations
 
-Use these methods only after readiness. The launcher embeds the Windows x64
-rules and trusted catalog from the adapter release. Update the files in
+Use these methods only after readiness. The launcher embeds its Windows architecture's
+discovery rules and trusted catalog from the adapter release. Update the files in
 [the rules directory](rules/) together before changing release versions.
 Online installs require a signed selection from the Local Service.
 
@@ -114,7 +114,7 @@ on restart. No in-flight prompt or incomplete switch is replayed.
 On the first online connection the signed latest index selects the adapter before
 any cached package is checked. The bundled version is the minimum accepted version
 and supplies the offline catalog. The integration lock pins the shared runtime.
-The launcher checks the Windows x64 R3 manifest, launch contract 1 and minimum
+The launcher checks the native Windows R3 manifest, launch contract 1 and minimum
 Node version before publishing files. A missing or untrusted offer stops the
 online install. Explicit offline imports remain available. Successful connections
 persist the signed selection for offline recovery and later explicit updates.
@@ -128,16 +128,18 @@ Deploy overlapping pins before switching signers. Retain the old pin until old
 receipts have been replaced. Revocation requires shipping a trusted build with
 that pin removed. An index cannot add a trusted key.
 
-At startup and when opening update settings, the service asynchronously reads
-https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json. The maximum size is 64 KiB and the deadline is eight seconds. A
+At startup and when opening update settings, the service reads the signed
+index for its architecture under https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/.
+Use `index.json` on x64 and `index-arm64.json` on ARM64. The maximum size is 64 KiB and the deadline is eight seconds. A
 failed fetch or validation discards the in-memory offer. Only signed installation
 receipts persist. They are verified again on startup, including offline.
 The envelope contains a UTF-8 payload string and a base64 Ed25519 signature on
-its exact bytes. The payload has format rovewire-windows-x64-r3-v1 and an
+its exact bytes. The payload has format `rovewire-windows-<arch>-r3-v1` and an
 adapters object keyed by known IDs. Each entry supplies version, notes,
 size_bytes and sha256. New updates require six numeric components of one to six digits each.
 The launcher downloads the same package as a first install from
-https://github.com/Rovewire/Rovewire-Adapter/releases/download/v<version>/<id>-windows-x64-v<version>.zip.
+https://github.com/Rovewire/Rovewire-Adapter/releases/download/v<version>/<id>-windows-<arch>-v<version>.zip.
+The architecture must match the native process (`x64` or `arm64`).
 Version components are compared numerically. Replaying an old index can hide releases but cannot install a
 version at or below the selected version.
 

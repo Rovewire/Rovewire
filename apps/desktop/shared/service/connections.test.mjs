@@ -21,7 +21,7 @@ Object.assign(layout,{root,settingsFile:join(root,'config/settings.json')});
 const {ManagedConnections,controlGrants}=await import('./hosts.mjs');
 const {SessionHub}=await import('./session-hub.mjs');
 const {settings}=await import('./workspaces.mjs');
-const frozen=JSON.parse(readFileSync(new URL('../launcher/rules/catalog.json',import.meta.url),'utf8'));
+const frozen=JSON.parse(readFileSync(new URL(process.arch==='arm64'?'../launcher/rules/arm64/catalog.json':'../launcher/rules/catalog.json',import.meta.url),'utf8'));
 const builtinVersion=frozen.catalog_version;
 const [major,minor,patch]=builtinVersion.split('.').map(Number);
 const newerVersion=[major,minor,patch+1,26,1225,1].join('.');
@@ -58,7 +58,7 @@ test('single selection, scoped hot grants, failed B, busy cancellation and crash
   const rows=['a','b','c'].map(id=>({installation_id:id,agent_id:id==='c'?'pi':'dsh',
     entry_path:process.execPath,kind:'native',presence:'present'}));
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{
+  const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{
     pi:{version:newerVersion,size_bytes:8,notes:'Update',sha256:'c'.repeat(64)},
     dsh:{version:newerVersion,size_bytes:8,notes:'修复',sha256:'b'.repeat(64)}}});
   const signed=JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
@@ -1994,7 +1994,7 @@ test('startup waits for a staged release and an exit reuses the active version u
   manager.connections.cline={installation_id:'cline-1',enabled:true,adapter_version:builtinVersion};
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const asset={version:'2.0.0.26.1225.1',size_bytes:42,sha256:'a'.repeat(64),notes:'Upgrade'};
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{cline:asset}});
+  const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{cline:asset}});
   manager.updates.keys=[publicKey.export({format:'pem',type:'spki'})];
   manager.updates.download=async()=>JSON.stringify({payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')});
   await act('check-updates');
@@ -2054,8 +2054,8 @@ function packagedFixture(t) {
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const adapters=Object.fromEntries(Object.entries(frozen.adapters).map(([id,{artifacts:[pin]}])=>
     [id,{version:builtinVersion,size_bytes:pin.size_bytes,sha256:pin.sha256,notes:'Initial release'}]));
-  const signed=adapters=>{
-    const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters});
+  const signed=(adapters,arch=process.arch)=>{
+    const payload=JSON.stringify({format:'rovewire-windows-'+arch+'-r3-v1',adapters});
     return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
   };
   const receipt=signed(adapters);
@@ -2073,6 +2073,49 @@ function packagedFixture(t) {
   };
   return Object.assign(f,{receipt,install,index,signed,downloads:0});
 }
+
+test('explicit reconnect replaces a signed foreign selection with the verified native bundle',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act}=f;
+  await manager.scan();
+  const version='0.0.0.26.1224.1';
+  const other=process.arch==='arm64'?'x64':'arm64';
+  const legacy=f.signed({pi:{...f.install.asset,version,sha256:'e'.repeat(64)}},other);
+  manager.connections.pi={installation_id:'pi-1',enabled:true,adapter_version:version};
+  manager.save('update-pi',{current:legacy,previous:null});
+  await manager.recover();
+  assert.equal(f.launches.length,0);
+  assert.equal(f.downloads,0);
+  assert.deepEqual(manager.read('update-pi').current,legacy);
+  await act('connect','pi-1');
+  assert.equal(f.downloads,0);
+  assert.equal(f.launches.length,1);
+  assert.equal(manager.connections.pi.adapter_version,builtinVersion);
+  assert.deepEqual(manager.read('update-pi'),{current:f.receipt,previous:null});
+  assert.deepEqual(manager.updates.selectedAsset('pi'),f.install.asset);
+});
+
+test('migration rejects tampering, mismatched versions, downgrades and active owners',async t=>{
+  const f=packagedFixture(t);
+  const {manager}=f;
+  const other=process.arch==='arm64'?'x64':'arm64';
+  const version='0.0.0.26.1224.1';
+  const legacy=f.signed({pi:{...f.install.asset,version}},other);
+  manager.connections.pi={installation_id:'pi-1',enabled:true,adapter_version:version};
+  const eligible=current=>{
+    manager.save('update-pi',{current,previous:null});
+    return manager.updates.canMigrateArchitecture('pi');
+  };
+  assert.equal(eligible(legacy),true);
+  assert.equal(eligible({...legacy,payload:legacy.payload+' '}),false);
+  assert.equal(eligible(f.signed({pi:{...f.install.asset,version}})),false);
+  manager.live.set('pi',{});
+  assert.equal(eligible(legacy),false);
+  manager.live.clear();
+  manager.connections.pi.adapter_version=newerVersion;
+  assert.equal(eligible(legacy),false);
+  assert.equal(eligible(f.signed({pi:{...f.install.asset,version:newerVersion}},other)),false);
+});
 
 test('first connect installs the paired ZIP while a background update check is still pending',async t=>{
   const f=packagedFixture(t);
@@ -2198,7 +2241,7 @@ test('the first offline install verifies a signed sibling index before selection
   const {manager}=f;
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   const asset={version:newerVersion,notes:'Candidate',size_bytes:100,sha256:'d'.repeat(64)};
-  const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{'kimi-code':asset}});
+  const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{'kimi-code':asset}});
   const signature=sign(null,Buffer.from(payload),privateKey).toString('base64');
   const envelope={payload,signature};
   let index={payload:payload.replace('Candidate','Other'),signature}, installs=0;
@@ -2215,7 +2258,7 @@ test('the first offline install verifies a signed sibling index before selection
   };
   await manager.scan();
   await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
-  const stale=JSON.stringify({format:'rovewire-windows-x64-r3-v1',
+  const stale=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',
     adapters:{'kimi-code':{...asset,version:'0.0.0.26.1225.1'}}});
   index={payload:stale,signature:sign(null,Buffer.from(stale),privateKey).toString('base64')};
   await assert.rejects(f.act('offline','kimi-code-1'),{code:'invalid_index'});
@@ -2235,7 +2278,7 @@ function adapterRepairFixture(t,agent='pi') {
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const asset={version:'2.0.0.26.1225.1',notes:'Selected',size_bytes:42,sha256:'b'.repeat(64)};
   const signed=entry=>{
-    const payload=JSON.stringify({format:'rovewire-windows-x64-r3-v1',adapters:{[agent]:entry}});
+    const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters:{[agent]:entry}});
     return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
   };
   const receipt=signed(asset),requests=[];

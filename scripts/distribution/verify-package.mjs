@@ -1,3 +1,4 @@
+import { windowsTarget } from './windows-target.mjs';
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -9,12 +10,13 @@ import { modeSchema } from '../../apps/desktop/shared/service/request-validation
 import { packagedAdapters } from './packaged-adapters.mjs';
 import { SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkCommonRuntime } from './adapter-archive.mjs';
-import adapter from '../../apps/desktop/shared/adapter-assets.lock.json' with {type:'json'};
-import node from './node-windows-x64.json' with {type:'json'};
+const target = windowsTarget();
+const node = JSON.parse(readFileSync(join(import.meta.dirname, 'node-windows-' + target.arch + '.json')));
 import { runtimeForDsh } from './dsh-runtime.mjs';
 import { checkFlutterRuntime, verifyDesktopVersions } from './desktop-version.mjs';
 
 const root = resolve(import.meta.dirname,'../..');
+const adapter = JSON.parse(readFileSync(join(root, 'apps/desktop/shared', target.lock)));
 const version = adapter.tag.slice(1);
 const manifest = 'resources/build.json';
 const launcher = 'Rovewire.exe', gateway = 'runtime/rovewire-gateway.exe', nodeExe = 'runtime/node.exe';
@@ -59,9 +61,9 @@ async function reference(dir, integration, bundle) {
   // build manifest can select an adapter, a version or a signing key.
   const shared = join(root,'apps/desktop/shared');
   const publicKey = readFileSync(join(shared,'update-public-keys/adapter-index-public.pem'));
-  const catalog = readFileSync(join(shared,'launcher/rules/catalog.json'),'utf8').replaceAll('\r\n','\n');
-  const {ids, files:adapters} = packagedAdapters({integration, lock:adapter, catalog, publicKey, keys, snapshot});
-  await unpack(join(snapshot,adapter.asset),join(dir,'service'));
+  const catalog = readFileSync(join(shared,target.rules,'catalog.json'),'utf8').replaceAll('\r\n','\n');
+  const {ids, files:adapters} = packagedAdapters({integration, lock:adapter, catalog, publicKey, keys, snapshot, arch:target.arch});
+  await unpack(join(snapshot,adapter.asset),join(dir,'service'), adapter);
   const files = windowFiles(bundle);
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
@@ -91,9 +93,9 @@ async function reference(dir, integration, bundle) {
     const name = (id==='catalog' ? '' : 'discovery/') + id + '.json';
     const source = readFileSync(join(dir,'service',name));
     const rule = id === 'catalog' ? catalog :
-      readFileSync(join(shared,'launcher/rules',id+'.json'),'utf8').replaceAll('\r\n','\n');
+      readFileSync(join(shared,target.rules,id+'.json'),'utf8').replaceAll('\r\n','\n');
     assert.equal(source.toString(),rule,'Frozen rule mismatch: '+id);
-    if (id === 'dsh') assert.deepEqual(node, runtimeForDsh(JSON.parse(rule)), 'Unpaired DSH runtime');
+    if (id === 'dsh') assert.deepEqual(node, runtimeForDsh(JSON.parse(rule),target.arch), 'Unpaired DSH runtime');
     files.set('resources/'+name,source);
   }
   for (const [name, bytes] of adapters) files.set(name, bytes);
@@ -103,7 +105,7 @@ async function reference(dir, integration, bundle) {
 function imports(file, data, dumpbin, name) {
   const pe = data.readUInt32LE(0x3c);
   assert.equal(data.readUInt32LE(pe),0x4550);
-  assert.equal(data.readUInt16LE(pe+4),0x8664,'Expected x64 PE');
+  assert.equal(data.readUInt16LE(pe+4),target.machine,'Unexpected PE machine for '+name);
   const output = execFileSync(dumpbin,['/nologo','/dependents',file],{encoding:'utf8'});
   const names = [...new Set(output.split(/\r?\n/).map(line=>line.trim().toLowerCase()).filter(line=>/^[\w.-]+\.dll$/.test(line)))];
   assert(names.length && !/UPX[0-9]/i.test(output),'Invalid import table or packed executable');
@@ -173,7 +175,7 @@ assert.match(args.git,/^[a-f0-9]{40}$/);
 assert.equal(process.versions.node,node.version);
 const scratch = mkdtempSync(join(dirname(resolve(args.zip || args.assemble)),'.verify-'));
 try {
-  const bundle = args.app ?? join(root,'apps/desktop/build/windows/x64/runner/Release');
+  const bundle = args.app ?? join(root,'apps/desktop/build/windows',target.arch,'runner/Release');
   const files = await reference(join(scratch,'reference'),args.integration,bundle);
   const program = args.assemble || join(scratch,'unpacked');
   const build = {version,git_sha:args.git,adapter_sha:adapter.commit,adapter_sha256:adapter.sha256,
@@ -200,7 +202,7 @@ try {
     files.set(name,data);
   }
   for (const [name,data] of files) build.files[name] = digest(data);
-  checkFlutterRuntime(build.files);
+  checkFlutterRuntime(build.files, target.arch);
   files.set(manifest,json(build));
   const paths = new Set();
   const sizes = {};
