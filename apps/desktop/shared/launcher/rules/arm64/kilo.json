@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "agent_id": "kilo",
+  "adapter_id": "kilo",
+  "display_name": "Kilo",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "arm64",
+      "runtime_env": "native",
+      "sources": [
+        {
+          "type": "npm",
+          "package": "@kilocode/cli",
+          "bin_key": "kilo",
+          "entries": [
+            "bin/kilo"
+          ],
+          "platform_package": "@kilocode/cli-windows-arm64",
+          "entry": "bin/kilo.exe"
+        },
+        {
+          "type": "path",
+          "names": [
+            "kilo.exe",
+            "kilo.cmd",
+            "kilo.ps1",
+            "kilocode.cmd",
+            "kilocode.ps1"
+          ]
+        }
+      ],
+      "identity": {
+        "executable": "kilo.exe",
+        "package": "@kilocode/cli"
+      }
+    }
+  ]
+}

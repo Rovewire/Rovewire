@@ -1,0 +1,11 @@
+{
+  "repository": "Rovewire/Rovewire-Adapter",
+  "tag": "v0.0.2.26.1230.1",
+  "commit": "5d5f3f2b7c7817fdea26a49510b8cd5f79ac975a",
+  "asset": "rovewire-integration-arm64-v0.0.2.26.1230.1.zip",
+  "bytes": 400042,
+  "sha256": "6fb80dc57b8c33b2c4fc5e692ac0aa37617f8c7aa9df3a7de2262c4b92fe7bbf",
+  "r3_contract_sha256": "67dcfb95226895fbf4ae512637e162c4ba9777b86c41476b53b5d14fb0bf22bc",
+  "host_session_revision": 3,
+  "node_major": 24
+}
