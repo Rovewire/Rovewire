@@ -2,6 +2,30 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'tokens.dart';
 
+/// Round just the junction where a persistent sidebar meets the caption.
+/// The clip stays mounted when collapsing the sidebar to preserve editor state.
+class RwPaneSurface extends StatelessWidget {
+  const RwPaneSurface({super.key, required this.joined, required this.child});
+
+  final bool joined;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.rw;
+    return ColoredBox(
+      color: t.l1,
+      child: ClipRRect(
+        clipBehavior: joined ? Clip.antiAlias : Clip.none,
+        borderRadius: joined
+            ? const BorderRadius.only(topLeft: Radius.circular(RwTokens.small))
+            : BorderRadius.zero,
+        child: ColoredBox(color: t.l0, child: child),
+      ),
+    );
+  }
+}
+
 /// Keep only the outgoing identity until the reverse animation completes.
 /// Rebuild it from current data so that revoked resources never get frozen
 /// into a departing surface. Use a new key when the owning instance changes.

@@ -55,9 +55,7 @@ class SettingsPopupRoute<T> extends RawDialogRoute<T> {
        );
 
   @override
-  Color get barrierColor => navigator!.context.rw.dark
-      ? const Color(0x8006080c)
-      : const Color(0x400f172a);
+  Color get barrierColor => navigator!.context.rw.scrim;
 
   @override
   final Duration reverseTransitionDuration;

@@ -180,6 +180,7 @@ class RwTokens {
     };
   }
   late final bool dark, highContrast, reducedMotion;
+  Color get scrim => dark ? const Color(0x8006080c) : const Color(0x400f172a);
   late final Color l0,
       l1,
       l2,

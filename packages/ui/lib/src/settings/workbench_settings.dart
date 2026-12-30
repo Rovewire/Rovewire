@@ -737,7 +737,11 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                             width: 1,
                             top: 0,
                             bottom: 0,
-                            child: ColoredBox(color: t.border),
+                            child: ColoredBox(
+                              color: widget.desktop && !t.highContrast
+                                  ? t.l1
+                                  : t.border,
+                            ),
                           ),
                         for (final section in pages)
                           if (section.id != 'pairing' ||
@@ -757,7 +761,10 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                                         (!_compact || _detail)
                                     ? section.id
                                     : null,
-                                builder: (_, _) => _body(section),
+                                builder: (_, _) => RwPaneSurface(
+                                  joined: widget.desktop && !_compact,
+                                  child: _body(section),
+                                ),
                               ),
                             ),
                         RwPanelSlot<String>(

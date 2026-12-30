@@ -874,7 +874,13 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     return Container(
       decoration: BoxDecoration(
         color: t.l1,
-        border: compact ? null : Border(right: BorderSide(color: t.border)),
+        border: compact
+            ? null
+            : Border(
+                right: BorderSide(
+                  color: widget.desktop && !t.highContrast ? t.l1 : t.border,
+                ),
+              ),
       ),
       child: SafeArea(
         child: DefaultTextStyle(

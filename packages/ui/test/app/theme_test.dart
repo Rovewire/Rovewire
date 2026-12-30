@@ -8,6 +8,7 @@ import '../support/hub.dart';
 
 void main() {
   late WorkbenchRuntime runtime;
+  late WorkbenchCommands actions;
 
   Future<void> open(WidgetTester t) async {
     t.platformDispatcher.platformBrightnessTestValue = Brightness.light;
@@ -16,11 +17,14 @@ void main() {
     await t.pumpWidget(
       RovewireApp(
         runtime: runtime,
-        desktopBar: (_, _) => AnchorMenu(
-          label: '选择目录',
-          choices: () => [choice('项目', () {})],
-          child: const Text('目录'),
-        ),
+        desktopBar: (_, commands) {
+          actions = commands;
+          return AnchorMenu(
+            label: '选择目录',
+            choices: () => [choice('项目', () {})],
+            child: const Text('目录'),
+          );
+        },
       ),
     );
     await t.pumpAndSettle();
@@ -31,6 +35,33 @@ void main() {
     final box = t.widget<DecoratedBox>(boxes.first);
     return (box.decoration as BoxDecoration).color;
   }
+
+  testWidgets('only the shared caption and sidebar corner is rounded', (
+    t,
+  ) async {
+    await open(t);
+    final pane = find.byType(RwPaneSurface);
+    ClipRRect clip() => t.widget<ClipRRect>(
+      find.descendant(of: pane, matching: find.byType(ClipRRect)).first,
+    );
+    const corner = BorderRadius.only(topLeft: Radius.circular(RwTokens.small));
+    expect(clip().borderRadius, corner);
+    final element = t.element(pane);
+    final edge = t.getTopLeft(pane);
+    expect(edge.dx, t.getSize(find.byType(CatalogSidebar)).width);
+    actions.toggleSidebar();
+    await t.pumpAndSettle();
+    expect(clip().clipBehavior, Clip.none);
+    expect(t.getTopLeft(pane).dx, 0);
+    expect(t.element(pane), same(element));
+    actions.toggleSidebar();
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(pane), edge);
+    actions.settings();
+    await t.pumpAndSettle();
+    expect(clip().borderRadius, corner);
+    expect(t.getTopLeft(pane).dy, edge.dy);
+  });
 
   testWidgets(
     'restore a manual palette before the first frame without waiting for the host',

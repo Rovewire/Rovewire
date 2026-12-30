@@ -161,51 +161,39 @@ class AgentOnboarding extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.rw;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ModalBarrier(
-          dismissible: false,
-          color: t.dark ? const Color(0x8006080c) : const Color(0x400f172a),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: Material(
-                animationDuration: Duration.zero,
-                color: t.l3,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: t.border2),
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: Material(
+            animationDuration: Duration.zero,
+            color: t.l3,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: t.border2),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760, maxHeight: 660),
+              child: Padding(
+                padding: EdgeInsets.all(
+                  MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: 760,
-                    maxHeight: 660,
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.all(
-                      MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
-                    ),
-                    child: DefaultTextStyle(
-                      style: settingsText(context),
-                      child: ConnectionPane(
-                        key: ValueKey(data.instance),
-                        data: data,
-                        onAction: onAction,
-                        onClose: onClose,
-                        welcome: welcome,
-                      ),
-                    ),
+                child: DefaultTextStyle(
+                  style: settingsText(context),
+                  child: ConnectionPane(
+                    key: ValueKey(data.instance),
+                    data: data,
+                    onAction: onAction,
+                    onClose: onClose,
+                    welcome: welcome,
                   ),
                 ),
               ),
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 }

@@ -205,6 +205,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         final hasDetails = _page != null || _diagnostics != null;
         final startList = _narrow && _list;
         final covered = hasDetails || _guided;
+        final showGuide = !hasDetails && _guided;
         final monitorTasks =
             _focused &&
             !_guided &&
@@ -229,7 +230,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                 child: Column(
                   children: [
                     if (widget.desktopBar != null)
-                      widget.desktopBar!(context, actions),
+                      DecoratedBox(
+                        position: DecorationPosition.foreground,
+                        decoration: BoxDecoration(
+                          color: showGuide ? t.scrim : null,
+                        ),
+                        child: widget.desktopBar!(context, actions),
+                      ),
                     _noticeArea(),
                     Expanded(
                       child: Stack(
@@ -272,12 +279,20 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                   runtime.catalog,
                                                   _opening,
                                                 ]),
-                                                builder: (_, _) => _content(
-                                                  visible,
-                                                  _narrow
-                                                      ? box.maxWidth
-                                                      : box.maxWidth - width,
-                                                ),
+                                                builder: (_, _) =>
+                                                    RwPaneSurface(
+                                                      joined:
+                                                          desktop &&
+                                                          visible &&
+                                                          !_narrow,
+                                                      child: _content(
+                                                        visible,
+                                                        _narrow
+                                                            ? box.maxWidth
+                                                            : box.maxWidth -
+                                                                  width,
+                                                      ),
+                                                    ),
                                               ),
                                             ),
                                           ),
@@ -363,11 +378,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                               ),
                             ),
                           ),
+                          if (showGuide)
+                            ModalBarrier(dismissible: false, color: t.scrim),
                           RwPanelSlot<String>(
                             key: ValueKey(('guide', directory.instance)),
-                            value: !hasDetails && _guided
-                                ? directory.instance
-                                : null,
+                            value: showGuide ? directory.instance : null,
                             vertical: true,
                             builder: (_, _) => _onboarding(),
                           ),
