@@ -144,10 +144,16 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   String? _reveal;
   bool _scheduled = false;
   CatalogData get data => widget.data;
+  // Project filters stay selected while the recent inbox shows every chat.
+  CatalogFilter get _activeFilter =>
+      _prefs.recent ? CatalogFilter.all : _filter;
+  CatalogDevice get _activeDevice =>
+      _prefs.recent ? CatalogDevice.all : _device;
+  String get _activeHost => _prefs.recent ? '' : _host;
   bool get _filtered =>
-      _filter != CatalogFilter.all ||
-      _host.isNotEmpty ||
-      _device != CatalogDevice.all;
+      _activeFilter != CatalogFilter.all ||
+      _activeHost.isNotEmpty ||
+      _activeDevice != CatalogDevice.all;
   double _before = 0;
   bool get _compact => MediaQuery.sizeOf(context).width <= 780;
   bool get _short => MediaQuery.sizeOf(context).height <= 480;
@@ -250,9 +256,9 @@ class _CatalogSidebarState extends State<CatalogSidebar>
           grouping: _prefs.grouping,
           recent: _prefs.recent,
           folds: _prefs.folds,
-          host: _host,
-          device: _device,
-          filter: _filter,
+          host: _activeHost,
+          device: _activeDevice,
+          filter: _activeFilter,
           revealKey: _reveal,
         );
     _prefs.folds.removeAll(next.revealed);
@@ -348,7 +354,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   }
 
   void _search() {
-    if (widget.onSearch != null && _device == CatalogDevice.all) {
+    if (widget.onSearch != null && _activeDevice == CatalogDevice.all) {
       return widget.onSearch!();
     }
     showCatalogSearch(
@@ -357,7 +363,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       live: _live,
       onSelect: _select,
       onAction: _action,
-      device: _device,
+      device: _activeDevice,
     );
   }
 
@@ -512,8 +518,10 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _more(),
-                        if (!_prefs.recent)
+                        if (!_prefs.recent) ...[
                           ..._shortcuts(CatalogPlacement.scrolling),
+                          if (!_setup) _workspaceTools(compact),
+                        ],
                         ..._notices(),
                       ],
                     ),
@@ -562,14 +570,15 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       );
     }
 
-    if (_filter != CatalogFilter.all)
+    if (_activeFilter != CatalogFilter.all)
       clear(
         '${_filter.label} ${_view.count(_filter)}',
         () => _filter = CatalogFilter.all,
       );
-    if (_device != CatalogDevice.all)
+    if (_activeDevice != CatalogDevice.all)
       clear(_device.label(data), () => _device = CatalogDevice.all);
-    if (_host.isNotEmpty) clear(data.agents[_host]!.label, () => _host = '');
+    if (_activeHost.isNotEmpty)
+      clear(data.agents[_activeHost]!.label, () => _host = '');
     final unavailable = data.agents.values
         .where((a) => !a.connected && !a.failed)
         .map((a) => a.label);
@@ -591,7 +600,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       );
     } else if (_view.entries.isEmpty) {
       notices.add(
-        _Notice(switch (_filter) {
+        _Notice(switch (_activeFilter) {
           CatalogFilter.awaiting => '暂无待处理会话',
           CatalogFilter.running => '当前没有运行中的对话',
           CatalogFilter.all =>
@@ -635,22 +644,58 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     onTap: () => _action('more'),
   );
 
+  bool get _failed => data.connected && !data.ready && !data.starting;
+  bool get _setup => data.needsAgent || _failed && data.sessions.isEmpty;
+
+  Widget _workspaceTools(bool compact) {
+    final t = context.rw;
+    final extent = compact ? 44.0 : 34.0;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 9,
+        right: compact ? 0 : 4,
+        top: compact ? 4 : 8,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '工作区管理',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: t.uiSize,
+                color: t.muted,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Builder(
+            builder: (anchor) => RwIconButton(
+              icon: LucideIcons.slidersHorizontal,
+              size: compact ? 18 : 16,
+              extent: extent,
+              color: t.muted,
+              tooltip: '筛选与分组',
+              selected: _filtered,
+              onPressed: () => _filters(anchor),
+            ),
+          ),
+          if (data.canAdd && !data.controllerOnly)
+            _AddWorkspace(
+              extent: extent,
+              onPressed: data.canCreate ? () => _action('newWorkspace') : null,
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _header(bool compact) {
     final t = context.rw;
     final height = _commandHeight;
-    final failed = data.connected && !data.ready && !data.starting;
-    final setup = data.needsAgent || failed && data.sessions.isEmpty;
-    final diagnose = failed || data.requiresHostSetup;
-    final filter = Builder(
-      builder: (anchor) => RwIconButton(
-        icon: LucideIcons.listFilter,
-        size: compact ? 18 : 16,
-        extent: compact ? 44 : 34,
-        tooltip: '筛选与分组',
-        selected: _filtered,
-        onPressed: () => _filters(anchor),
-      ),
-    );
+    final setup = _setup;
+    final diagnose = _failed || data.requiresHostSetup;
     final recent = !setup && _prefs.recent;
     final search = RwIconButton(
       tooltip: setup ? '刷新会话目录' : '搜索会话 (Ctrl / ⌘ K)',
@@ -689,12 +734,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                 : null,
           ),
         ),
-        if (setup && !failed && !widget.desktop) search,
-        if (!setup && data.canAdd && !data.controllerOnly)
-          _AddWorkspace(
-            extent: compact ? 44 : 34,
-            onPressed: data.canCreate ? () => _action('newWorkspace') : null,
-          ),
+        if (setup && !_failed && !widget.desktop) search,
       ],
     );
 
@@ -707,7 +747,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             child: Row(
               children: [
-                filter,
+                const SizedBox(width: 44),
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(
@@ -770,7 +810,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                         ],
                       ),
                 ),
-                if (!setup) ...[filter, search],
+                if (!setup) search,
                 if (widget.canCollapse && !compact)
                   TapRegion(
                     groupId: widget.panelGroup,

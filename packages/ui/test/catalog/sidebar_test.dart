@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/src/catalog/catalog.dart';
@@ -107,11 +108,7 @@ void main() {
           ),
       ],
     );
-    final pinned = [
-      find.text('新对话'),
-      find.byTooltip('添加工作区'),
-      find.text('fixed'),
-    ];
+    final pinned = [find.text('新对话'), find.text('fixed')];
     final initial = pinned.map(t.getRect).toList();
     expect(t.getCenter(find.text('更多')).dy, greaterThan(initial.last.bottom));
     await press(t, find.text('更多'));
@@ -124,6 +121,8 @@ void main() {
     await t.pumpAndSettle();
     expect(pinned.map(t.getRect), initial);
     expect(find.text('更多').hitTestable(), findsNothing);
+    expect(find.byTooltip('添加工作区').hitTestable(), findsNothing);
+    expect(find.text('工作区管理').hitTestable(), findsNothing);
     expect(find.text('scrolling').hitTestable(), findsNothing);
     await press(t, find.text('fixed'));
     expect(taps, ['scrolling', 'fixed']);
@@ -132,6 +131,8 @@ void main() {
     expect(find.text('fixed'), findsNothing);
     expect(find.text('scrolling'), findsNothing);
     expect(find.byTooltip('添加工作区'), findsNothing);
+    expect(find.text('工作区管理'), findsNothing);
+    expect(find.byTooltip('筛选与分组'), findsNothing);
     await press(t, find.text('更多'));
     expect(h.events.last.$1, 'more');
     await press(t, find.text('项目'));
@@ -152,7 +153,6 @@ void main() {
       final targets = [
         find.text('项目'),
         find.text('最近对话'),
-        find.byTooltip('筛选与分组'),
         search,
         find.text('设置'),
       ];
@@ -161,7 +161,7 @@ void main() {
         expect(center.dy, closeTo(t.getCenter(search).dy, 1));
       }
       expect(centers[0].dx + centers[1].dx, closeTo(390, 1));
-      expect(centers[2].dx + centers[3].dx, closeTo(390, 1));
+      expect(centers[2].dx, greaterThan(centers[1].dx));
       expect(t.getCenter(more).dy, greaterThan(t.getCenter(search).dy));
       expect(
         t.getTopLeft(find.byType(CustomScrollView)).dy,
@@ -185,6 +185,7 @@ void main() {
       await t.drag(find.byType(CustomScrollView), const Offset(0, -360));
       await t.pumpAndSettle();
       expect(more.hitTestable(), findsNothing);
+      expect(find.text('工作区管理').hitTestable(), findsNothing);
       expect(t.getRect(find.text('新对话')), create);
       expect(targets.map(t.getCenter), centers);
     },
@@ -330,6 +331,17 @@ void main() {
       expect(t.getSize(card).width, lessThanOrEqualTo(320));
       await t.pumpAndSettle();
       expect(
+        find.descendant(of: card, matching: find.byType(AgentBadge)),
+        findsNothing,
+      );
+      expect(find.text('刷新会话目录'), findsOneWidget);
+      await press(t, find.text('会话状态'));
+      expect(find.text('待处理'), findsOneWidget);
+      expect(find.text('工作区分组'), findsNothing);
+      await press(t, find.text('会话状态'));
+      expect(find.text('待处理'), findsNothing);
+      await press(t, find.text('Agent'));
+      expect(
         find
             .descendant(of: card, matching: find.byType(AgentBadge))
             .evaluate()
@@ -354,17 +366,21 @@ void main() {
     },
   );
 
-  testWidgets('project actions share a row and never resize the view switch', (
+  testWidgets('project tools stay aligned without moving the view switch', (
     t,
   ) async {
     final h = Harness();
     for (final width in [224.0, 264.0, 390.0, 480.0]) {
       await h.show(t, width: width, compact: width == 390);
       final shortcut = find.byTooltip('添加工作区');
+      final filter = find.byTooltip('筛选与分组');
+      expect(t.getCenter(shortcut).dy, closeTo(t.getCenter(filter).dy, 1));
       expect(
-        t.getCenter(shortcut).dy,
-        closeTo(t.getCenter(find.text('新对话')).dy, 1),
+        t.getCenter(filter).dy,
+        closeTo(t.getCenter(find.text('工作区管理')).dy, 1),
       );
+      expect(t.getRect(shortcut).left, t.getRect(filter).right);
+      expect(t.getRect(filter).top, greaterThan(moreRect(t).bottom));
       final targets = [find.text('项目'), find.text('最近对话')];
       final centers = targets.map(t.getCenter).toList();
       for (final icon in [LucideIcons.folder, LucideIcons.plus]) {
@@ -377,6 +393,9 @@ void main() {
       await press(t, shortcut);
       expect(h.events.last.$1, 'newWorkspace');
       await press(t, find.text('最近对话'));
+      expect(find.text('工作区管理'), findsNothing);
+      expect(filter, findsNothing);
+      expect(shortcut, findsNothing);
       expect(targets.map(t.getCenter), centers);
       await press(t, find.text('项目'));
       expect(t.takeException(), isNull);
@@ -851,7 +870,10 @@ void main() {
       final controller = tester
           .widget<CustomScrollView>(find.byType(CustomScrollView))
           .controller!;
-      controller.jumpTo(moreRect(tester).height + 36 * 1101 + 4);
+      final prefix =
+          tester.getBottomLeft(find.byTooltip('筛选与分组')).dy -
+          moreRect(tester).top;
+      controller.jumpTo(prefix + 36 * 1101 + 4);
       await tester.pumpAndSettle();
       final before = tester.getTopLeft(find.text('会话 1100'));
       expect(
@@ -941,13 +963,12 @@ void main() {
       final more = moreRect(tester);
       expect(more.top, tester.getTopLeft(find.byType(CustomScrollView)).dy);
       expect(more.height, 36);
-      expect(
-        tester.getCenter(find.text('航线规划')).dy,
-        closeTo(more.bottom + 18, 1),
-      );
+      final start = tester.getRect(find.byTooltip('筛选与分组')).bottom;
+      expect(start - more.bottom, 42);
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(start + 18, 1));
       expect(
         tester.getCenter(find.text('恢复上次阅读的位置')).dy,
-        closeTo(more.bottom + 126, 1),
+        closeTo(start + 126, 1),
       );
       expect(tester.getTopLeft(find.text('恢复上次阅读的位置')).dx, 55);
       expect(tester.getSize(find.byType(AgentBadge).first).width, 16);
@@ -973,6 +994,26 @@ void main() {
     },
   );
 
+  testWidgets('recent chats ignore and preserve hidden project filters', (
+    t,
+  ) async {
+    final h = Harness();
+    await h.show(t);
+    await press(t, find.byTooltip('筛选与分组'));
+    await press(t, find.text('会话状态'));
+    await press(t, find.text('待处理'));
+    expect(find.text('待处理 1'), findsOneWidget);
+    expect(find.text('阅读地图'), findsNothing);
+    await press(t, find.text('最近对话'));
+    expect(find.text('工作区管理'), findsNothing);
+    expect(find.byTooltip('筛选与分组'), findsNothing);
+    expect(find.text('待处理 1'), findsNothing);
+    expect(find.text('阅读地图'), findsOneWidget);
+    await press(t, find.text('项目'));
+    expect(find.text('待处理 1'), findsOneWidget);
+    expect(find.text('阅读地图'), findsNothing);
+  });
+
   testWidgets(
     'keyboard search ignores status filter and keeps it on selection',
     (tester) async {
@@ -980,6 +1021,8 @@ void main() {
       await h.show(tester);
       expect(find.byTooltip('待处理 1'), findsNothing);
       await press(tester, find.byTooltip('筛选与分组'));
+      expect(find.text('待处理'), findsNothing);
+      await press(tester, find.text('会话状态'));
       await press(tester, find.text('待处理'));
       expect(find.text('恢复上次阅读的位置'), findsNothing);
       await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
@@ -1016,6 +1059,7 @@ void main() {
     await press(tester, find.text('Pi'));
     expect(h.created.last, ('pi', 'maps'));
     await press(tester, find.byTooltip('筛选与分组'));
+    await press(tester, find.text('工作区分组'));
     await press(tester, find.text('工作区 → Agent → 会话'));
     expect(h.events.last.$2['grouping'], 'workspace-agent');
     await press(tester, find.byTooltip('快捷设置'));
@@ -1031,20 +1075,23 @@ void main() {
   });
 
   testWidgets(
-    'desktop and Web align filter, search and collapse with the brand',
+    'desktop and Web group project tools and disclose options on hover',
     (tester) async {
       final h = Harness();
       final logo = find.byType(RovewireMark);
       final name = find.text('Rovewire');
       final filter = find.byTooltip('筛选与分组');
-      // Leave enough width for the synthetic test font and all three tools.
+      // Leave enough width for the synthetic test font.
       await h.show(tester, width: 320);
       final brandRect = tester.getRect(logo);
       final nameRect = tester.getRect(name);
       await h.show(tester, desktop: true, width: 320);
       expect(tester.getRect(logo), brandRect);
       expect(tester.getRect(name), nameRect);
-      expect(tester.getCenter(filter).dy, closeTo(brandRect.center.dy, .01));
+      expect(
+        tester.getCenter(filter).dy,
+        closeTo(tester.getCenter(find.text('工作区管理')).dy, 1),
+      );
       expect(
         tester.getTopLeft(find.text('新对话')).dy,
         greaterThan(brandRect.bottom),
@@ -1056,6 +1103,20 @@ void main() {
         );
       }
       await press(tester, find.byTooltip('筛选与分组'));
+      expect(find.text('全部 Agent'), findsNothing);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.text('会话状态')));
+      await tester.pumpAndSettle();
+      expect(find.text('待处理'), findsOneWidget);
+      await mouse.moveTo(tester.getCenter(find.text('Agent')));
+      await tester.pumpAndSettle();
+      expect(find.text('待处理'), findsNothing);
+      expect(
+        tester.getRect(find.text('全部 Agent')).left,
+        greaterThan(tester.getRect(find.text('Agent')).right),
+      );
       await press(tester, find.text('Codex'));
       expect(find.text('检查本地航线文件'), findsNothing);
       expect(find.text('恢复上次阅读的位置'), findsOneWidget);
@@ -1099,13 +1160,12 @@ void main() {
       final more = moreRect(tester);
       expect(more.top, tester.getTopLeft(find.byType(CustomScrollView)).dy);
       expect(more.height, 44);
-      expect(
-        tester.getCenter(find.text('航线规划')).dy,
-        closeTo(more.bottom + 21.5, 1),
-      );
+      final start = tester.getRect(find.byTooltip('筛选与分组')).bottom;
+      expect(start - more.bottom, 48);
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(start + 21.5, 1));
       expect(
         tester.getCenter(find.text('检查本地航线文件')).dy,
-        closeTo(more.bottom + 64.5, 1),
+        closeTo(start + 64.5, 1),
       );
       expect(tester.getTopLeft(find.text('检查本地航线文件')).dx, 60);
       expect(find.byTooltip('收起侧栏'), findsNothing);
