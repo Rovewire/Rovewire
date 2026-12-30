@@ -596,6 +596,8 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       label: setup
           ? diagnose
                 ? '查看诊断'
+                : data.controllerOnly
+                ? '配对与连接'
                 : '连接 Agent'
           : '新建会话',
       icon: setup
@@ -874,7 +876,13 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     return Container(
       decoration: BoxDecoration(
         color: t.l1,
-        border: compact ? null : Border(right: BorderSide(color: t.border)),
+        border: compact
+            ? null
+            : Border(
+                right: BorderSide(
+                  color: widget.desktop && !t.highContrast ? t.l1 : t.border,
+                ),
+              ),
       ),
       child: SafeArea(
         child: DefaultTextStyle(

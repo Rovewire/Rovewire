@@ -90,7 +90,6 @@ void main() {
         desktop: false,
         canExit: false,
         apple: false,
-        manage: true,
         pairing: true,
       ).firstWhere((p) => p.id == 'pairing');
       await resize(t, width: 390, height: 844);

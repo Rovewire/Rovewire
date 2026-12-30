@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/app/session_pane.dart'
     show SessionHeader, SessionSummary;
@@ -232,6 +233,7 @@ class _Flow {
       snapshot['attachmentPolicy'] = {'files': true, 'images': true};
     }
     runtime = WorkbenchRuntime(
+      localAgents: localAgents,
       channel: hub,
       storage: MemoryStore(),
       platform: ClientPlatform(

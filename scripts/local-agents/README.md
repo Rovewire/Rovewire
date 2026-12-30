@@ -43,6 +43,26 @@ from a terminal. For environment-specific paths, use the shell commands
 inside WSL. For a foreground service, use
 `scripts/local-agents/run.sh serve --adapter-integration <zip>`.
 
+## Building a controller for paired sessions
+
+Use the same Gateway and integration archive as above. With the profile stopped,
+run these commands from the repository root.
+
+~~~sh
+./start.sh build-controller
+ROVEWIRE_WEB_ROOT="$PWD/apps/web/build/controller" ./start.sh
+~~~
+
+On Windows, `start.bat build-controller` builds the same client. Run the
+second command in WSL to select that output for the local service.
+The standard `build` command still writes to `apps/web/build/web`.
+
+Open **Pairing and connections** and connect to a computer that is displaying
+a pairing code. The controller shows only workspaces shared with that device.
+It can reconnect and open remote sessions. Local Agent setup, directory grants
+and adapter updates are omitted. The service and the paired computer continue
+to enforce permissions.
+
 ## Testing a desktop service bundle
 
 The [staging script](stage.mjs) builds a service fixture, including the

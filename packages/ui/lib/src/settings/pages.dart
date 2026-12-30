@@ -1,34 +1,6 @@
 import '../design/components.dart';
 import 'settings_data.dart';
 
-class SettingSpec {
-  const SettingSpec(
-    this.id,
-    this.label, [
-    this.note = '',
-    this.keywords = '',
-    this.keys = const [],
-  ]);
-  final String id, label, note, keywords;
-  final List<String> keys;
-}
-
-class SettingsPageInfo {
-  const SettingsPageInfo(
-    this.id,
-    this.title,
-    this.description,
-    this.icon,
-    this.groups, {
-    this.keywords = '',
-    this.app = false,
-  });
-  final String id, title, description, keywords;
-  final IconData icon;
-  final bool app;
-  final Map<String, List<SettingSpec>> groups;
-}
-
 const _appearance = SettingsPageInfo(
   'appearance',
   '外观',
@@ -76,28 +48,11 @@ List<SettingsPageInfo> pagesFor(
   required bool desktop,
   required bool canExit,
   required bool apple,
-  required bool manage,
   required bool pairing,
 }) {
-  final c = manage ? data.connections : null;
   final peer = data.lan?.peer;
   final env = data.environment;
   final mod = apple ? '⌘' : 'Ctrl';
-  final selected =
-      c?.installations.where((r) => r.selected && c.selected(r.agent) == r) ??
-      const [];
-  final words = [
-    if (c != null) '连接管理 手动添加 扫描 忽略 恢复 离线导入 同步工作区',
-    if (selected.any((r) => r.enabled == true)) '停用',
-    if (selected.any((r) => r.canEnable)) '启用',
-  ];
-  final updates = [
-    '检查 安装 下载 版本 重试',
-    if (c != null && c.adapters.any((a) => c.selected(a.id) != null)) '移除适配器',
-    if (c != null &&
-        c.adapters.any((a) => a.canRollback && c.selected(a.id) != null))
-      '回滚',
-  ];
   return [
     SettingsPageInfo(
       'general',
@@ -174,29 +129,7 @@ List<SettingsPageInfo> pagesFor(
       },
       app: true,
     ),
-    if (c != null)
-      const SettingsPageInfo(
-        'workspaces',
-        '工作区',
-        '管理本机 Agent 可访问的目录',
-        LucideIcons.folder,
-        {
-          '已授权工作区': [
-            SettingSpec('add', '目录授权', '移除授权后会保留原文件和会话。', '添加工作区 文件夹 撤销 移除'),
-          ],
-        },
-      ),
-    if (c != null || data.hosts.isNotEmpty)
-      SettingsPageInfo(
-        'agents',
-        'Agent 与连接',
-        c != null
-            ? '连接本机 Agent 后，可以同步工作区。已连接的 Agent 可读写导入的目录。'
-            : '查看工作台当前可用的 Agent 和连接状态。',
-        LucideIcons.share2,
-        {},
-        keywords: words.join(' '),
-      ),
+    ...?data.management?.pages(data),
     if (pairing && data.lan != null)
       SettingsPageInfo(
         'pairing',
@@ -205,19 +138,20 @@ List<SettingsPageInfo> pagesFor(
         LucideIcons.shield,
         {
           if (peer == null)
-            '局域网配对': const [
-              SettingSpec(
+            '局域网配对': [
+              const SettingSpec(
                 'discover',
                 '作为控制端',
                 '自动查找同一局域网内正在显示配对信息的电脑。',
                 '连接其他电脑 发现设备 输入配对码',
               ),
-              SettingSpec(
-                'invite',
-                '允许其他电脑连接本机',
-                '请先核对设备，再选择允许对方访问的工作区。',
-                '被控端 配对码 配对信息 二维码 授权',
-              ),
+              if (data.management != null)
+                const SettingSpec(
+                  'invite',
+                  '允许其他电脑连接本机',
+                  '请先核对设备，再选择允许对方访问的工作区。',
+                  '被控端 配对码 配对信息 二维码 授权',
+                ),
             ]
           else
             '已配对设备': [
@@ -228,21 +162,12 @@ List<SettingsPageInfo> pagesFor(
                 peer.shares.isEmpty
                     ? '暂无授权'
                     : peer.shares.map((s) => s.name).join('、'),
-                peer.host ? '调整授权' : '',
+                peer.host && data.management != null ? '调整授权' : '',
               ),
               SettingSpec('unpair', '配对关系', peer.description, '解除配对'),
             ],
         },
         keywords: '局域网 电脑 设备',
-      ),
-    if (c?.hasAdapters == true)
-      SettingsPageInfo(
-        'adapters',
-        '适配器更新',
-        '更新将在下次连接时生效，当前会话可继续使用。',
-        LucideIcons.refreshCw,
-        {},
-        keywords: updates.join(' '),
       ),
   ];
 }

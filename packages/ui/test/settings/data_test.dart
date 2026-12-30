@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/src/core/json.dart';
 import 'package:rovewire_ui/src/design/appearance_data.dart';
 import 'package:rovewire_ui/src/settings/connections_data.dart';
@@ -134,10 +135,9 @@ void main() {
     () {
       List<SettingsHit> query(Json status, String text) => searchPages(
         pagesFor(
-          SettingsData.fromJson(status, {}, {}),
+          SettingsData.fromJson(status, {}, {}, localAgents: localAgents),
           apple: false,
           desktop: false,
-          manage: true,
           canExit: false,
           pairing: true,
         ),

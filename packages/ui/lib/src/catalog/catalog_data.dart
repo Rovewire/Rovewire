@@ -221,6 +221,7 @@ class CatalogData {
     this.refreshing = false,
     this.busy = false,
     Map<String, String> pageStates = const {},
+    this.controllerOnly = false,
     this.themeMode = 'system',
     DateTime? now,
   }) {
@@ -233,6 +234,7 @@ class CatalogData {
         connected &&
         (gateway.isEmpty ? status['ready'] == true : gateway == 'ready');
     starting = gateway == 'starting' || status.isEmpty;
+    pairingAvailable = scope.localId.isNotEmpty;
     managed = status['connections'] is Json;
     canImport = object(catalog['importScopes']).isNotEmpty && !managed;
     canAdd = managed || catalog['importScopes'] is Json;
@@ -464,8 +466,9 @@ class CatalogData {
 
   final String? activeKey;
   final bool connected, loading, error, refreshing, busy;
+  final bool controllerOnly;
   final String themeMode;
-  late final bool ready, starting, managed, canImport, canAdd;
+  late final bool ready, starting, managed, canImport, canAdd, pairingAvailable;
   late final String peerId, peerName;
   late final Map<String, CatalogAgent> agents;
   late final List<CatalogSession> sessions;
@@ -475,13 +478,20 @@ class CatalogData {
 
   bool get canCreate => ready && !error && !loading && !busy;
   bool get needsAgent => ready && !loading && !error && agents.isEmpty;
-  bool get requiresHostSetup => needsAgent && !managed;
+  bool get requiresHostSetup =>
+      needsAgent && (controllerOnly ? !pairingAvailable : !managed);
+  String get remoteNotice {
+    if (!pairingAvailable) return '当前服务未提供配对，请查看连接诊断。';
+    return peerId.isEmpty ? '连接其他电脑，使用已授权的工作区和会话。' : '暂无可用的远程工作区，请检查设备连接和授权。';
+  }
+
   String get notice {
     if (!connected) return '连接已断开，正在重连…';
     if (starting) return '正在连接本机服务…';
     if (!ready) return '本机服务不可用，请查看连接诊断。';
     if (error) return '目录刷新失败';
     if (loading) return '正在加载会话目录…';
+    if (needsAgent && controllerOnly) return remoteNotice;
     if (needsAgent)
       return managed ? '连接本机 Agent 后，即可添加工作区并开始会话。' : '暂无可用的 Agent。';
     return '';

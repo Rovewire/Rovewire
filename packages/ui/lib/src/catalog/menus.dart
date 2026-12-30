@@ -13,7 +13,6 @@ Future<void> _overlay(
   bool above = false,
   bool search = false,
 }) {
-  final t = context.rw;
   final navigator = Navigator.of(context);
   final themes = InheritedTheme.capture(from: context, to: navigator.context);
   return showRwOverlay<void>(
@@ -21,7 +20,7 @@ Future<void> _overlay(
     rootNavigator: false,
     menu: anchor != null,
     barrierLabel: '关闭$label',
-    barrierColor: anchor != null
+    barrierColor: (t) => anchor != null
         ? Colors.transparent
         : t.dark
         ? const Color(0x7007090d)
@@ -57,6 +56,7 @@ Future<void> _overlay(
               ),
               clipBehavior: Clip.antiAlias,
               child: Material(
+                animationDuration: Duration.zero,
                 type: MaterialType.transparency,
                 child: DefaultTextStyle(
                   style: TextStyle(
@@ -325,7 +325,7 @@ extension _Menus on _CatalogSidebarState {
             suffix: '${_view.count(f)}',
             selected: _filter == f,
           ),
-        if (current.peerId.isNotEmpty) ...[
+        if (!current.controllerOnly && current.peerId.isNotEmpty) ...[
           const _Rule(),
           const _Caption('设备'),
           for (final d in CatalogDevice.values)

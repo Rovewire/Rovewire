@@ -17,6 +17,7 @@ void main() {
       final messenger = t.binding.defaultBinaryMessenger;
       const method = MethodChannel('rovewire/window.v1');
       final channel = WindowChannel();
+      final theme = ValueNotifier(RwTokens());
       final actions = <String>[];
       var width = 1200.0, sequence = 0;
       var maximized = false, contrast = false;
@@ -58,6 +59,7 @@ void main() {
         }
       });
       addTearDown(() {
+        theme.dispose();
         channel.dispose();
         messenger.setMockMethodCallHandler(method, null);
         t.view.resetPhysicalSize();
@@ -78,6 +80,7 @@ void main() {
         final screen = Size(width, 630);
         t.view.physicalSize = screen * dpi;
         await channel.refresh();
+        theme.value = RwTokens(dark: maximized, highContrast: contrast);
         final commands = WorkbenchCommands(
           search: () => actions.add('search'),
           newSession: noop,
@@ -94,8 +97,10 @@ void main() {
         );
         await t.pumpWidget(
           MaterialApp(
-            home: RwTheme(
-              tokens: RwTokens(dark: maximized, highContrast: contrast),
+            home: ValueListenableBuilder(
+              valueListenable: theme,
+              builder: (_, tokens, child) =>
+                  RwTheme(tokens: tokens, child: child!),
               child: Material(
                 child: FittedBox(
                   fit: BoxFit.fill,
@@ -160,7 +165,30 @@ void main() {
           }
         }
       }
+      maximized = false;
       await render(980, 1.25, 1, 1);
+      // Only the inherited theme changes. The host sends no geometry event.
+      final geometry = layout!['geometry'];
+      for (final tokens in [
+        RwTokens(dark: true),
+        RwTokens(
+          dark: true,
+          appearance: const {
+            'dark': {'background': '#152637'},
+          },
+        ),
+        RwTokens(),
+        RwTokens(appearance: const {'preset': 'paper'}),
+      ]) {
+        final previous = layout!['layoutId'] as int;
+        theme.value = tokens;
+        await t.pumpAndSettle();
+        expect(t.widget<ColoredBox>(key('background')).color, tokens.l1);
+        expect(layout!['background'], tokens.l1.toARGB32() & 0xffffff);
+        expect(layout!['appearance'], tokens.dark ? 'dark' : 'light');
+        expect(layout!['geometry'], geometry);
+        expect(layout!['layoutId'], greaterThan(previous));
+      }
       for (final button in ['search', 'minimize', 'maximize', 'close']) {
         await t.tap(key(button));
         await t.pumpAndSettle();

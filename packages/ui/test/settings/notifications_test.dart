@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/core/storage.dart' show ClientPreferences;
 import 'package:rovewire_ui/src/settings/settings.dart';
@@ -33,7 +34,11 @@ void main() {
     store.data[ClientPreferences.slot] = jsonEncode(prior);
 
     Future<WorkbenchRuntime> open() async {
-      final runtime = WorkbenchRuntime(channel: Hub(), storage: store);
+      final runtime = WorkbenchRuntime(
+        localAgents: localAgents,
+        channel: Hub(),
+        storage: store,
+      );
       late VoidCallback settings;
       await t.pumpWidget(
         RovewireApp(

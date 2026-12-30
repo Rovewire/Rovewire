@@ -221,6 +221,8 @@ class _StartPageState extends State<StartPage> {
                                   ? '正在恢复 Agent 连接…'
                                   : waiting
                                   ? '正在连接本机服务…'
+                                  : data.controllerOnly
+                                  ? data.remoteNotice
                                   : hostSetup
                                   ? '请在服务端配置 Agent，再刷新会话目录。'
                                   : data.needsAgent
@@ -244,6 +246,8 @@ class _StartPageState extends State<StartPage> {
                                     ? '重试'
                                     : hostSetup
                                     ? '刷新会话目录'
+                                    : data.controllerOnly
+                                    ? '配对与连接'
                                     : '打开设置',
                                 primary: true,
                                 onPressed: d.online && !hostSetup

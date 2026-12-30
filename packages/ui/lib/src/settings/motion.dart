@@ -46,9 +46,6 @@ class SettingsPopupRoute<T> extends RawDialogRoute<T> {
            : owner.rw.exit,
        super(
          barrierLabel: '取消',
-         barrierColor: owner.rw.dark
-             ? const Color(0x8006080c)
-             : const Color(0x400f172a),
          transitionDuration: motionDisabled(owner)
              ? Duration.zero
              : owner.rw.fast,
@@ -56,6 +53,9 @@ class SettingsPopupRoute<T> extends RawDialogRoute<T> {
              SettingsTransition(progress: animation, child: child),
          pageBuilder: pageBuilder,
        );
+
+  @override
+  Color get barrierColor => navigator!.context.rw.scrim;
 
   @override
   final Duration reverseTransitionDuration;

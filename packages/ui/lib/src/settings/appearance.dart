@@ -7,7 +7,6 @@ import '../design/color_mode.dart';
 import '../design/components.dart';
 import '../design/appearance_data.dart';
 import 'controls.dart';
-import 'pages.dart';
 import 'settings_data.dart';
 
 class AppearancePane extends StatefulWidget {

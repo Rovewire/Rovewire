@@ -342,11 +342,16 @@ extension _Navigation on _WorkbenchState {
       case 'settings':
         _openSettings();
       case 'connections':
-        _openSettings('agents');
+        if (catalog.controllerOnly && !catalog.pairingAvailable) {
+          _inspect('overview');
+        } else {
+          _openSettings(catalog.controllerOnly ? 'pairing' : 'agents');
+        }
       case 'newWorkspace':
         unawaited(_guard(_newWorkspace));
       case 'addWorkspace':
       case 'importHistory':
+        if (catalog.controllerOnly) return;
         if (directory.status['connections'] is Json) {
           _openSettings('workspaces');
         } else {

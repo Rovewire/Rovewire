@@ -4,18 +4,165 @@ import '../design/components.dart';
 import 'actions.dart';
 import 'connections_data.dart';
 import 'controls.dart';
-import 'pages.dart';
+import '../core/json.dart';
 import 'settings_data.dart';
+
+AgentManagement localAgents(Json status) => _LocalAgents(
+  status['connections'] is Json
+      ? ConnectionData(object(status['connections']))
+      : null,
+);
+
+class _LocalAgents implements AgentManagement {
+  const _LocalAgents(this.connections);
+  final ConnectionData? connections;
+
+  @override
+  bool get canManageDirectories => connections?.updating == false;
+
+  @override
+  List<SettingsPageInfo> pages(SettingsData data) {
+    final c = connections;
+    final selected =
+        c?.installations.where((r) => r.selected && c.selected(r.agent) == r) ??
+        const [];
+    final words = [
+      if (c != null) '连接管理 手动添加 扫描 忽略 恢复 离线导入 同步工作区',
+      if (selected.any((r) => r.enabled == true)) '停用',
+      if (selected.any((r) => r.canEnable)) '启用',
+    ];
+    final updates = [
+      '检查 安装 下载 版本 重试',
+      if (c != null && c.adapters.any((a) => c.selected(a.id) != null)) '移除适配器',
+      if (c != null &&
+          c.adapters.any((a) => a.canRollback && c.selected(a.id) != null))
+        '回滚',
+    ];
+    return [
+      if (c != null)
+        SettingsPageInfo(
+          'workspaces',
+          '工作区',
+          '管理本机 Agent 可访问的目录',
+          LucideIcons.folder,
+          const {
+            '已授权工作区': [
+              SettingSpec('add', '目录授权', '移除授权后会保留原文件和会话。', '添加工作区 文件夹 撤销 移除'),
+            ],
+          },
+          pane: _pane,
+        ),
+      if (c != null || data.hosts.isNotEmpty)
+        SettingsPageInfo(
+          'agents',
+          'Agent 与连接',
+          c != null
+              ? '连接本机 Agent 后，可以同步工作区。已连接的 Agent 可读写导入的目录。'
+              : '查看工作台当前可用的 Agent 和连接状态。',
+          LucideIcons.share2,
+          {},
+          keywords: words.join(' '),
+          pane: _pane,
+        ),
+      if (c?.hasAdapters == true)
+        SettingsPageInfo(
+          'adapters',
+          '适配器更新',
+          '更新将在下次连接时生效，当前会话可继续使用。',
+          LucideIcons.refreshCw,
+          {},
+          keywords: updates.join(' '),
+          pane: _pane,
+        ),
+    ];
+  }
+
+  Widget _pane(
+    SettingsPageInfo page,
+    SettingsData data,
+    SettingsAction action,
+    Widget Function(SettingSpec, Widget) anchor,
+  ) {
+    if (page.id == 'workspaces') {
+      return DirectoryPane(
+        data: data,
+        connections: connections!,
+        onAction: action,
+        anchor: anchor,
+        row: page.groups.values.first.first,
+      );
+    }
+    return ConnectionPane(
+      data: data,
+      connections: connections,
+      onAction: action,
+      updates: page.id == 'adapters',
+    );
+  }
+
+  @override
+  Widget onboarding(
+    SettingsData data,
+    SettingsAction action,
+    VoidCallback close,
+  ) => AgentOnboarding(
+    data: data,
+    connections: connections,
+    onAction: action,
+    onClose: close,
+  );
+
+  @override
+  AgentOverview overview(SettingsData data) {
+    final directory = connections;
+    final valid =
+        directory?.installations
+            .where((row) => !row.ignored && directory.valid(row))
+            .toList() ??
+        [];
+    final available = <String, String>{
+      for (final row in valid)
+        if (!row.missing) row.agent: row.label,
+    };
+    final failed = valid.any(
+      (row) =>
+          row.error.isNotEmpty ||
+          (row.selected && row.enabled == true && row.missing),
+    );
+    final inProgress = valid.where((row) => row.phase.isNotEmpty).firstOrNull;
+    final linked = valid.any((row) => row.connected && !row.missing);
+    final current =
+        data.online && data.gateway == 'ready' && !data.catalogError;
+    final (message, error) = switch (directory) {
+      _ when data.catalogError => ('暂时无法读取 Agent 列表', true),
+      _ when !current => (data.hasStatus ? '等待服务恢复后更新' : '等待本机服务', false),
+      _ when directory?.scanning == true => ('正在扫描本机 Agent', false),
+      _ when inProgress != null => (inProgress.phaseLabel, false),
+      _ when linked => ('正在获取 Agent 状态', false),
+      _ when failed => ('连接异常', true),
+      _ => ('尚未连接 Agent', false),
+    };
+    return (
+      message: message,
+      error: error,
+      available: current && directory != null && !directory.scanning
+          ? available
+          : null,
+    );
+  }
+}
 
 class DirectoryPane extends StatefulWidget {
   const DirectoryPane({
     super.key,
     required this.data,
+    required this.connections,
     required this.onAction,
     required this.anchor,
     required this.row,
   });
   final SettingsData data;
+  final ConnectionData connections;
   final SettingsAction onAction;
   final SettingSpec row;
   final Widget Function(SettingSpec, Widget) anchor;
@@ -32,7 +179,7 @@ class _DirectoryPaneState extends State<DirectoryPane> {
   bool get enabled => widget.data.canManageDirectories && _pending == null;
   bool get valid =>
       enabled &&
-      widget.data.connections!.directories
+      widget.connections.directories
               .where((d) => d.identity == _target)
               .length ==
           1;
@@ -113,7 +260,7 @@ class _DirectoryPaneState extends State<DirectoryPane> {
           RwButton(label: '添加工作区', onPressed: enabled ? () => _change() : null),
         ),
       ),
-      for (final dir in widget.data.connections!.directories)
+      for (final dir in widget.connections.directories)
         Container(
           constraints: BoxConstraints(minHeight: 54 + t.density),
           padding: const EdgeInsets.symmetric(vertical: 10),
@@ -150,61 +297,53 @@ class AgentOnboarding extends StatelessWidget {
   const AgentOnboarding({
     super.key,
     required this.data,
+    required this.connections,
     required this.onAction,
     required this.onClose,
     this.welcome = true,
   });
   final SettingsData data;
+  final ConnectionData? connections;
   final SettingsAction onAction;
   final VoidCallback onClose;
   final bool welcome;
   @override
   Widget build(BuildContext context) {
     final t = context.rw;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        ModalBarrier(
-          dismissible: false,
-          color: t.dark ? const Color(0x8006080c) : const Color(0x400f172a),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: Material(
-                color: t.l3,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: t.border2),
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: Material(
+            animationDuration: Duration.zero,
+            color: t.l3,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(color: t.border2),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760, maxHeight: 660),
+              child: Padding(
+                padding: EdgeInsets.all(
+                  MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    maxWidth: 760,
-                    maxHeight: 660,
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.all(
-                      MediaQuery.sizeOf(context).width < 500 ? 16 : 24,
-                    ),
-                    child: DefaultTextStyle(
-                      style: settingsText(context),
-                      child: ConnectionPane(
-                        key: ValueKey(data.instance),
-                        data: data,
-                        onAction: onAction,
-                        onClose: onClose,
-                        welcome: welcome,
-                      ),
-                    ),
+                child: DefaultTextStyle(
+                  style: settingsText(context),
+                  child: ConnectionPane(
+                    key: ValueKey(data.instance),
+                    data: data,
+                    connections: connections,
+                    onAction: onAction,
+                    onClose: onClose,
+                    welcome: welcome,
                   ),
                 ),
               ),
             ),
           ),
         ),
-      ],
+      ),
     );
   }
 }
@@ -222,15 +361,16 @@ class ConnectionPane extends StatefulWidget {
   const ConnectionPane({
     super.key,
     required this.data,
+    required this.connections,
     required this.onAction,
     this.updates = false,
     this.onClose,
     this.welcome = false,
-    this.manage = true,
   });
   final SettingsData data;
+  final ConnectionData? connections;
   final SettingsAction onAction;
-  final bool updates, welcome, manage;
+  final bool updates, welcome;
   final VoidCallback? onClose;
   @override
   State<ConnectionPane> createState() => _ConnectionPaneState();
@@ -239,7 +379,7 @@ class ConnectionPane extends StatefulWidget {
 class _ConnectionPaneState extends State<ConnectionPane> {
   final _prompt = SettingsPrompt();
   final _pending = <String, String>{};
-  ConnectionData? get data => widget.manage ? widget.data.connections : null;
+  ConnectionData? get data => widget.connections;
   bool get standalone => widget.onClose != null;
   bool get enabled => widget.data.online && data != null && !_saving;
   bool get setup => widget.welcome && data?.showOnboarding == true;
@@ -279,8 +419,7 @@ class _ConnectionPaneState extends State<ConnectionPane> {
     if (old.data.instance != widget.data.instance ||
         old.data.online != widget.data.online ||
         old.updates != widget.updates ||
-        old.manage != widget.manage ||
-        (old.data.connections == null) != (widget.data.connections == null)) {
+        (old.connections == null) != (widget.connections == null)) {
       _generation++;
       _message = '';
       _confirming = null;

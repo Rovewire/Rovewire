@@ -80,6 +80,7 @@ extension _Pages on _WorkbenchState {
     directory.status,
     directory.catalog,
     prefs.value,
+    localAgents: runtime.localAgents,
     connected: catalog.connected,
     sessionReady: directory.online,
     bindingReady: s.online,
@@ -130,11 +131,15 @@ extension _Pages on _WorkbenchState {
         ),
       );
 
-  Widget _onboarding() => AgentOnboarding(
-    data: _data(),
-    onAction: runtime.settingsAction,
-    onClose: () => _modify(() => _dismissed = directory.instance),
-  );
+  Widget _onboarding() {
+    final data = _data();
+    return data.management!.onboarding(
+      data,
+      runtime.settingsAction,
+      () => _modify(() => _dismissed = directory.instance),
+    );
+  }
+
   Widget _diagnosticPanel(String tab, bool shown) => ListenableBuilder(
     listenable: Listenable.merge([s, runtime.files, runtime.tasks]),
     builder: (context, _) {
@@ -178,7 +183,9 @@ extension _Pages on _WorkbenchState {
         fromSettings: _page != null,
         onOpenLink: runtime.platform.openLink == null ? null : _external,
         onClose: _hideDiagnostics,
-        onManageAgents: () => _openSettings('agents'),
+        onManageAgents: runtime.localAgents == null
+            ? null
+            : () => _openSettings('agents'),
         onRetry: directory.refresh,
         onExport: runtime.platform.writeClipboard,
         onPickFiles: s.writable && runtime.platform.chooseFiles != null

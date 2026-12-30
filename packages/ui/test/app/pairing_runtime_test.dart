@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 
 import '../support/hub.dart';
@@ -12,7 +13,11 @@ void main() {
     hub = Hub();
     hub.handle = (r) =>
         r.endpoint == Endpoint.pairing ? <String, dynamic>{} : null;
-    runtime = WorkbenchRuntime(channel: hub, storage: MemoryStore());
+    runtime = WorkbenchRuntime(
+      localAgents: localAgents,
+      channel: hub,
+      storage: MemoryStore(),
+    );
     addTearDown(runtime.dispose);
     await runtime.start();
     await t.pump();

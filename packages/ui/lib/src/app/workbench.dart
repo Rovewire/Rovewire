@@ -66,6 +66,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   _Visit _place = const _Visit();
   StreamSubscription<List<PickedFile>>? _incoming;
   bool get _guided =>
+      runtime.localAgents != null &&
       _dismissed != directory.instance &&
       directory.online &&
       object(directory.status['connections'])['showOnboarding'] == true;
@@ -205,6 +206,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         final hasDetails = _page != null || _diagnostics != null;
         final startList = _narrow && _list;
         final covered = hasDetails || _guided;
+        final showGuide = !hasDetails && _guided;
         final monitorTasks =
             _focused &&
             !_guided &&
@@ -225,11 +227,17 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             autofocus: true,
             child: Scaffold(
               backgroundColor: t.l0,
-              body: SafeArea(
+              body: _canvas(
                 child: Column(
                   children: [
                     if (widget.desktopBar != null)
-                      widget.desktopBar!(context, actions),
+                      DecoratedBox(
+                        position: DecorationPosition.foreground,
+                        decoration: BoxDecoration(
+                          color: showGuide ? t.scrim : null,
+                        ),
+                        child: widget.desktopBar!(context, actions),
+                      ),
                     _noticeArea(),
                     Expanded(
                       child: Stack(
@@ -272,12 +280,20 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                   runtime.catalog,
                                                   _opening,
                                                 ]),
-                                                builder: (_, _) => _content(
-                                                  visible,
-                                                  _narrow
-                                                      ? box.maxWidth
-                                                      : box.maxWidth - width,
-                                                ),
+                                                builder: (_, _) =>
+                                                    RwPaneSurface(
+                                                      joined:
+                                                          desktop &&
+                                                          visible &&
+                                                          !_narrow,
+                                                      child: _content(
+                                                        visible,
+                                                        _narrow
+                                                            ? box.maxWidth
+                                                            : box.maxWidth -
+                                                                  width,
+                                                      ),
+                                                    ),
                                               ),
                                             ),
                                           ),
@@ -363,11 +379,11 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                               ),
                             ),
                           ),
+                          if (showGuide)
+                            ModalBarrier(dismissible: false, color: t.scrim),
                           RwPanelSlot<String>(
                             key: ValueKey(('guide', directory.instance)),
-                            value: !hasDetails && _guided
-                                ? directory.instance
-                                : null,
+                            value: showGuide ? directory.instance : null,
                             vertical: true,
                             builder: (_, _) => _onboarding(),
                           ),
@@ -448,6 +464,15 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     },
   );
 
+  // Scaffold animates its default foreground even when the app theme
+  // changes immediately. Use the same frame as the canvas and sidebar.
+  Widget _canvas({required Widget child}) => SafeArea(
+    child: DefaultTextStyle(
+      style: Theme.of(context).textTheme.bodyMedium!,
+      child: child,
+    ),
+  );
+
   Widget _content(bool sidebar, double panelSpace) {
     final active = s.current;
     final showSidebar = (!sidebar && !desktop) || _narrow;
@@ -517,8 +542,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             runtime: runtime,
             data: catalog,
             onBegin: _begin,
-            onSettings: () =>
-                _openSettings(catalog.needsAgent ? 'agents' : 'workspaces'),
+            onSettings: () => _openSettings(
+              catalog.controllerOnly
+                  ? 'pairing'
+                  : catalog.needsAgent
+                  ? 'agents'
+                  : 'workspaces',
+            ),
             onDiagnostics: () => _inspect('overview'),
           ),
         ),
