@@ -280,7 +280,9 @@ extension _Menus on _CatalogSidebarState {
     _overlay(
       context,
       label: label,
-      width: fullWidth ? math.min(320, anchor.width) : 216,
+      width: fullWidth
+          ? math.min(_compact && above ? 480 : 320, anchor.width)
+          : 216,
       data: data,
       live: _live,
       anchor: anchor,

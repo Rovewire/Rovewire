@@ -14,6 +14,7 @@ import '../core/storage.dart';
 import '../design/components.dart';
 import '../design/overlay.dart';
 import '../files/preview.dart';
+import '../more/more.dart';
 import '../settings/actions.dart' show invoke;
 import '../settings/settings.dart';
 import '../workspace/workspace.dart';
@@ -51,6 +52,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _opening = ValueNotifier<({int selection, bool holding})?>(null);
   Timer? _handoff;
   bool _narrow = false,
+      _more = false,
       _list = true,
       _hidden = false,
       _focused = true,
@@ -86,6 +88,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     if (!mounted ||
         items.isEmpty ||
         _guided ||
+        _more ||
         _page != null ||
         _diagnostics != null ||
         !_focused ||
@@ -141,7 +144,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         _lastSelection == 0 || _past.isEmpty || _future.isNotEmpty;
     _lastSelection = s.selection;
     _pane = GlobalKey<SessionPaneState>();
-    if (_page == null && !_moving) {
+    if (_page == null && !_more && !_moving) {
       _visit(_Visit(target: s.activeTarget));
       if (updateCommands || _list) {
         setState(() => _list = false);
@@ -210,7 +213,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         final monitorTasks =
             _focused &&
             !_guided &&
-            ((_page == null && !startList && _diagnostics == null) ||
+            ((_page == null && !_more && !startList && _diagnostics == null) ||
                 _diagnostics == 'files');
         if (_monitorTasks != monitorTasks) {
           _monitorTasks = monitorTasks;
@@ -312,6 +315,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                             builder: (_, data, _) =>
                                                 CatalogSidebar(
                                                   key: _sidebar,
+                                                  moreSelected: _more,
                                                   data: data,
                                                   selectedKey: data.activeKey,
                                                   initialPreferences:
@@ -474,6 +478,17 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   );
 
   Widget _content(bool sidebar, double panelSpace) {
+    if (_more) {
+      return MorePane(
+        key: ValueKey((directory.instance, catalog.controllerOnly)),
+        features: MorePane.localFeatures(
+          directory.api,
+          controllerOnly: catalog.controllerOnly,
+        ),
+        onBack: _closeMore,
+        onExpand: !sidebar && !desktop && !_narrow ? _backToList : null,
+      );
+    }
     final active = s.current;
     final showSidebar = (!sidebar && !desktop) || _narrow;
     final holding =

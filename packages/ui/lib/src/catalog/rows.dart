@@ -1,49 +1,41 @@
 part of 'sidebar.dart';
 
 class _AddWorkspace extends StatelessWidget {
-  const _AddWorkspace({required this.labelled, required this.onPressed});
-  final bool labelled;
+  const _AddWorkspace({required this.extent, required this.onPressed});
+  final double extent;
   final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     final t = context.rw;
     return Tooltip(
-      message: '新建工作区',
-      excludeFromSemantics: labelled,
+      message: '添加工作区',
       child: RwAction(
         foreground: t.secondary,
         onPressed: onPressed,
         ripple: false,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox.square(
-                dimension: 18,
-                child: Stack(
-                  children: [
-                    const Align(
-                      alignment: Alignment.bottomLeft,
-                      child: Icon(LucideIcons.folder, size: 16),
+        child: SizedBox.square(
+          dimension: extent,
+          child: Center(
+            child: SizedBox.square(
+              dimension: 19,
+              child: Stack(
+                children: [
+                  const Align(
+                    alignment: Alignment.bottomLeft,
+                    child: Icon(LucideIcons.folder, size: 17),
+                  ),
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: ColoredBox(
+                      color: t.l1,
+                      child: const Icon(LucideIcons.plus, size: 11),
                     ),
-                    Positioned(
-                      top: 0,
-                      right: 0,
-                      child: ColoredBox(
-                        color: t.l1,
-                        child: const Icon(LucideIcons.plus, size: 10),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              if (labelled) ...[
-                const SizedBox(width: 5),
-                Text('新建工作区', style: TextStyle(fontSize: t.captionSize)),
-              ],
-            ],
+            ),
           ),
         ),
       ),

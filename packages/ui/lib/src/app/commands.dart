@@ -13,6 +13,7 @@ class WorkbenchCommands {
     required this.zoom,
     required this.scale,
     required this.sidebarOpen,
+    this.sidebarToolsVisible = false,
     this.back,
     this.forward,
     this.find,
@@ -27,6 +28,7 @@ class WorkbenchCommands {
   final ValueChanged<double> zoom;
   final double scale;
   final bool sidebarOpen;
+  final bool sidebarToolsVisible;
 
   /// Use this TapRegion group for caption buttons that change the columns.
   final Object panelGroup;

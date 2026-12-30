@@ -1,11 +1,12 @@
 part of 'workbench.dart';
 
 class _Visit {
-  const _Visit({this.target, this.page});
+  const _Visit({this.target, this.page, this.more = false});
+  final bool more;
   final SessionTarget? target;
   final String? page;
   bool same(_Visit other) {
-    if (page != other.page) return false;
+    if (page != other.page || more != other.more) return false;
     final item = target;
     return item == null
         ? other.target == null
@@ -40,12 +41,13 @@ extension _Navigation on _WorkbenchState {
           await s.open(row, expected: t);
           if (!mounted || n != _action) return;
           if (!s.online || !t.matches(s.current!.value)) continue;
-        } else if (next.page == null) {
+        } else if (next.page == null && !next.more) {
           s.leave();
         }
         dest.add(_place);
         _modify(() {
           _place = next;
+          _more = next.more;
           _page = next.page;
           _diagnostics = null;
           _list = false;
@@ -96,6 +98,7 @@ extension _Navigation on _WorkbenchState {
   }
 
   void _toggle({bool fromButton = false}) {
+    if (_narrow && _more) return _closeMore();
     if (_narrow && !_list) _leaveOpeningPane();
     final focus = FocusManager.instance.primaryFocus;
     final fromSidebar =
@@ -120,6 +123,7 @@ extension _Navigation on _WorkbenchState {
   }
 
   void _backToList() {
+    if (_narrow && _more) return _closeMore();
     // Only stacked navigation unwinds the current layer. Restoring the
     // left column on a wide screen must not consume a right-pane action.
     if (_narrow) {
@@ -135,8 +139,9 @@ extension _Navigation on _WorkbenchState {
 
   Future<void> _open(Json row, {String? after}) async {
     final n = ++_action;
-    if (_page != null || _diagnostics != null || _notice != null)
+    if (_more || _page != null || _diagnostics != null || _notice != null)
       _modify(() {
+        _more = false;
         _page = null;
         _diagnostics = null;
         _notice = null;
@@ -180,6 +185,7 @@ extension _Navigation on _WorkbenchState {
     if (s.selecting) return;
     ++_action;
     _modify(() {
+      _more = false;
       _page = null;
       _diagnostics = null;
       _list = false;
@@ -329,8 +335,22 @@ extension _Navigation on _WorkbenchState {
     }
   }
 
+  void _closeMore() {
+    _modify(() {
+      _more = false;
+      _list = _narrow;
+      _visit(_Visit(target: s.activeTarget));
+    });
+  }
+
   void _catalogAction(String op, Json payload) {
     switch (op) {
+      case 'more':
+        _modify(() {
+          _more = true;
+          _list = false;
+          _visit(const _Visit(more: true));
+        });
       case 'toggleSidebar':
         _toggle(fromButton: true);
       case 'refresh':
@@ -387,9 +407,15 @@ extension _Navigation on _WorkbenchState {
     zoom: _zoom,
     scale: prefs.zoom,
     sidebarOpen: visible,
+    sidebarToolsVisible:
+        visible &&
+        !_narrow &&
+        _page == null &&
+        _diagnostics == null &&
+        !_guided,
     back: _past.isEmpty || _moving ? null : () => _travel(false),
     forward: _future.isEmpty || _moving ? null : () => _travel(true),
-    find: _lastSelection != 0 && _page == null && _diagnostics == null
+    find: !_more && _lastSelection != 0 && _page == null && _diagnostics == null
         ? () => _pane.currentState?.search()
         : null,
   );
@@ -437,6 +463,8 @@ extension _Navigation on _WorkbenchState {
     if (_diagnostics != null) {
       result[const SingleActivator(LogicalKeyboardKey.escape)] =
           _hideDiagnostics;
+    } else if (_more && _page == null) {
+      result[const SingleActivator(LogicalKeyboardKey.escape)] = _closeMore;
     } else if (_page == null && !(_narrow && _list)) {
       result[const SingleActivator(LogicalKeyboardKey.escape)] = () =>
           _pane.currentState?.dismissSummary();

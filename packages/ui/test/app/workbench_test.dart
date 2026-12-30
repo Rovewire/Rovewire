@@ -66,6 +66,106 @@ void main() {
     of: find.byType(ConversationComposer),
     matching: find.byType(EditableText),
   );
+
+  testWidgets('folder plus dispatches one managed workspace request', (
+    t,
+  ) async {
+    late WorkbenchCommands commands;
+    final pick = Completer<Map<String, dynamic>>();
+    await run(
+      t,
+      prepare: (h) {
+        h.status['connections'] = <String, dynamic>{};
+        h.handle = (request) =>
+            request.endpoint == Endpoint.connections ? pick.future : null;
+      },
+      desktopBar: (_, actions) {
+        commands = actions;
+        return const SizedBox.shrink();
+      },
+    );
+    expect(commands.sidebarToolsVisible, isTrue);
+    await t.tap(find.byTooltip('添加工作区'));
+    await t.pump();
+    await t.tap(find.byTooltip('添加工作区'));
+    await t.pump();
+    final requests = hub.requests.where(
+      (r) => r.endpoint == Endpoint.connections,
+    );
+    expect(requests.single.body['action'], 'workspace');
+    pick.complete({});
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('收起侧栏'));
+    await t.pumpAndSettle();
+    expect(commands.sidebarToolsVisible, isFalse);
+    await end(t);
+  });
+
+  testWidgets('folder plus opens the existing workspace flow', (t) async {
+    await run(
+      t,
+      prepare: (h) {
+        h.catalog['importScopes'] = <String, dynamic>{'pi': 'existing'};
+      },
+    );
+    await t.tap(find.byTooltip('添加工作区'));
+    await t.pumpAndSettle();
+    expect(find.text('添加工作目录'), findsOneWidget);
+    await end(t);
+  });
+
+  for (final phone in [false, true]) {
+    testWidgets(
+      'More reads local pages and returns to the same view, phone=$phone',
+      (t) async {
+        await run(
+          t,
+          size: phone ? const Size(390, 844) : const Size(1200, 760),
+        );
+        final queries = <Map<String, String>>[];
+        hub.handle = (request) {
+          if (request.endpoint != Endpoint.usage) return null;
+          expect(request.isRead, isTrue);
+          queries.add(request.query);
+          final initial = !request.query.containsKey('cursor');
+          return {
+            'days': [
+              {
+                'day': request.query['start'],
+                'agent': 'codex',
+                'tokens': initial ? 12 : 2345,
+              },
+            ],
+            if (initial) 'cursor': 'next',
+          };
+        };
+        if (phone) {
+          await t.tap(find.text('最近对话'));
+          await t.pumpAndSettle();
+        } else {
+          await open(t);
+          await t.enterText(input(), '保留这份草稿');
+          await t.pumpAndSettle();
+        }
+        expect(queries, isEmpty);
+        await t.tap(find.text('更多'));
+        await t.pumpAndSettle();
+        expect(find.text('2,345'), findsOneWidget);
+        expect(queries.length, 2);
+        expect(queries.last, {...queries.first, 'cursor': 'next'});
+        await t.tap(find.byTooltip(phone ? '返回会话列表' : '返回对话'));
+        await t.pumpAndSettle();
+        if (phone) {
+          expect(find.text('新对话'), findsNothing);
+          expect(find.text('最近对话'), findsOneWidget);
+        } else {
+          expect(t.widget<EditableText>(input()).controller.text, '保留这份草稿');
+        }
+        await end(t);
+      },
+    );
+  }
+
   Future<void> chord(WidgetTester t, LogicalKeyboardKey key) async {
     await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await t.sendKeyEvent(key);
@@ -430,7 +530,7 @@ void main() {
       );
       expect(store.data.containsKey('preferences-v1'), isFalse);
       final catalog = runtime.catalog.value;
-      await t.tap(find.text('最近会话').first);
+      await t.tap(find.text('最近对话').first);
       await t.pumpAndSettle();
       expect(changes, 0);
       expect(runtime.catalog.value, same(catalog));
@@ -456,10 +556,10 @@ void main() {
                 .first,
           )
           .selected;
-      expect(selected('最近会话'), isTrue);
-      await t.tap(find.text('工作区').first);
+      expect(selected('最近对话'), isTrue);
+      await t.tap(find.text('项目').first);
       await t.pumpAndSettle();
-      expect(selected('工作区'), isTrue);
+      expect(selected('项目'), isTrue);
       await end(t);
     },
   );

@@ -21,6 +21,7 @@ void main() {
       final actions = <String>[];
       var width = 1200.0, sequence = 0;
       var maximized = false, contrast = false;
+      var toolsInSidebar = false;
       Fields? layout;
       Fields state() => {
         'v': 1,
@@ -92,6 +93,7 @@ void main() {
           zoom: (_) {},
           scale: zoom,
           sidebarOpen: true,
+          sidebarToolsVisible: toolsInSidebar,
           back: noop,
           forward: noop,
         );
@@ -133,7 +135,11 @@ void main() {
         expect(find.byType(RovewireMark), findsNothing);
         expect(find.text('Rovewire'), findsNothing);
         expect(find.text('搜索'), findsNothing);
-        expect(key('search'), findsOneWidget);
+        expect(key('search'), toolsInSidebar ? findsNothing : findsOneWidget);
+        expect(
+          find.byTooltip('收起左侧栏'),
+          toolsInSidebar ? findsNothing : findsOneWidget,
+        );
       }
 
       for (final dpi in [1.0, 1.25, 1.5, 2.0]) {
@@ -166,6 +172,9 @@ void main() {
         }
       }
       maximized = false;
+      toolsInSidebar = true;
+      await render(980, 1.25, 1, 1);
+      toolsInSidebar = false;
       await render(980, 1.25, 1, 1);
       // Only the inherited theme changes. The host sends no geometry event.
       final geometry = layout!['geometry'];

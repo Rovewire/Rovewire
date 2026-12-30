@@ -5,6 +5,7 @@ import { lanError } from './lan-trust.mjs';
 import { sessionAction, sessionRead } from './session-api.mjs';
 import { historyProgress } from './history-window.mjs';
 import { sessionActivity } from './session-activity.mjs';
+import { tokenUsage, usageRoots } from './token-usage.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import { createGatewayScheduler } from './gateway-scheduler.mjs';
@@ -27,6 +28,9 @@ import { createWorkspaceAccess } from './workspace-access.mjs';
 import { takeClaudeEnvironment } from './cli-hosts.mjs';
 
 const sessionToken = randomBytes(32).toString('hex');
+const readUsage = tokenUsage();
+const usageEnv = {CODEX_HOME:process.env.CODEX_HOME, CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR,
+  PI_CODING_AGENT_DIR:process.env.PI_CODING_AGENT_DIR};
 const claudeEnvironment = takeClaudeEnvironment();
 const shutdown = new AbortController();
 let manager, owner, desktop, verifyHost, originUrl, starting, lan, windowData, siteAsset;
@@ -566,6 +570,20 @@ const web = http.createServer(async (req, res) => {
       return sendJson(res,200,{});
     }
     if (!state.ready) throw Object.assign(Error('Gateway unavailable'), {code:'gateway_unavailable'});
+    if (req.method === 'GET' && pathname === '/api/usage') {
+      const id = req.headers['x-rovewire-client'];
+      const client = hub.clients.get(id);
+      if (!client?.res) throw Object.assign(Error(),{code:'grant_denied'});
+      const active = () => manager
+        ? [...manager.live].filter(([,slot])=>slot.state==='connected').map(([id])=>id)
+        : names;
+      const agents = new Set(active());
+      const roots = usageRoots(layout,agents,configFor,usageEnv);
+      const {days,cursor} = await readUsage(client,roots,url.searchParams);
+      if (hub.clients.get(id) !== client) throw Object.assign(Error(),{code:'grant_denied'});
+      const current = new Set(active());
+      return sendJson(res,200,{days:days.filter(row=>current.has(row.agent)),cursor});
+    }
     const pick = /^\/api\/agents\/([a-z-]+)\/pick-workspace$/.exec(pathname);
     if (manager && req.method==='POST' && (pathname==='/api/connections'||pick)) {
       const input=await readJsonBody(req);

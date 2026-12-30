@@ -4,6 +4,7 @@ extension _Pages on _WorkbenchState {
   void _openSettings([String page = 'general']) {
     _modify(() {
       _visit(_Visit(page: page));
+      _more = false;
       _diagnostics = null;
       _page = page;
     });
