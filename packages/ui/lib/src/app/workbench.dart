@@ -66,6 +66,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   _Visit _place = const _Visit();
   StreamSubscription<List<PickedFile>>? _incoming;
   bool get _guided =>
+      runtime.localAgents != null &&
       _dismissed != directory.instance &&
       directory.online &&
       object(directory.status['connections'])['showOnboarding'] == true;
@@ -541,8 +542,13 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             runtime: runtime,
             data: catalog,
             onBegin: _begin,
-            onSettings: () =>
-                _openSettings(catalog.needsAgent ? 'agents' : 'workspaces'),
+            onSettings: () => _openSettings(
+              catalog.controllerOnly
+                  ? 'pairing'
+                  : catalog.needsAgent
+                  ? 'agents'
+                  : 'workspaces',
+            ),
             onDiagnostics: () => _inspect('overview'),
           ),
         ),

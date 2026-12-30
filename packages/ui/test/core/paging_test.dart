@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/core/directory.dart';
 import 'package:rovewire_ui/src/core/identity.dart';
@@ -106,7 +107,11 @@ void main() {
   testWidgets('search, switch and go back to row 70 after catalog.changed', (
     t,
   ) async {
-    final app = WorkbenchRuntime(channel: hub, storage: MemoryStore());
+    final app = WorkbenchRuntime(
+      localAgents: localAgents,
+      channel: hub,
+      storage: MemoryStore(),
+    );
     directory = app.directory;
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(1200, 760);
@@ -616,7 +621,11 @@ void main() {
   testWidgets(
     'a late directory reset cannot select the previous conversation or reclaim its subscription',
     (t) async {
-      final app = WorkbenchRuntime(channel: hub, storage: MemoryStore());
+      final app = WorkbenchRuntime(
+        localAgents: localAgents,
+        channel: hub,
+        storage: MemoryStore(),
+      );
       addTearDown(app.dispose);
       directory = app.directory;
       await app.start();
@@ -652,7 +661,11 @@ void main() {
   testWidgets(
     'pickWorkspace waits for a new refresh before creating and sending the first turn',
     (t) async {
-      final app = WorkbenchRuntime(channel: hub, storage: MemoryStore());
+      final app = WorkbenchRuntime(
+        localAgents: localAgents,
+        channel: hub,
+        storage: MemoryStore(),
+      );
       directory = app.directory;
       final old = Completer<Json>(), granted = Completer<Json>();
       final empty = {

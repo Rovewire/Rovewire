@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/app/session_pane.dart'
     show SessionHeader, OpeningSession;
@@ -29,6 +30,7 @@ void main() {
     prepare?.call(hub);
     store = prior ?? MemoryStore();
     runtime = WorkbenchRuntime(
+      localAgents: localAgents,
       channel: hub,
       storage: store,
       platform: platform,

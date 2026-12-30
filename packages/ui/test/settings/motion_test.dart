@@ -127,9 +127,8 @@ void main() {
     (t) async {
       final h = Harness();
       await resize(t);
-      Widget view() => h.wrap(
-        AgentOnboarding(data: h.data, onClose: () {}, onAction: h.action),
-      );
+      Widget view() =>
+          h.wrap(h.data.management!.onboarding(h.data, h.action, () {}));
       await t.pumpWidget(view());
       await t.pump(const Duration(milliseconds: 33));
       h.reduce = true;

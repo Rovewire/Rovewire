@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 
 import '../shared/lib/desktop.dart';
@@ -76,7 +77,11 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(method, null));
       final window = WindowChannel();
       await window.attach();
-      final runtime = WorkbenchRuntime(channel: service, storage: service);
+      final runtime = WorkbenchRuntime(
+        channel: service,
+        storage: service,
+        localAgents: localAgents,
+      );
       await t.pumpWidget(
         DesktopApp(window: window, runtime: runtime, controls: windowsControls),
       );

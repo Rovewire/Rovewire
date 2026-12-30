@@ -12,6 +12,7 @@ import '../core/session.dart';
 import '../core/storage.dart';
 import '../catalog/catalog.dart';
 import '../files/transfers.dart';
+import '../settings/settings_data.dart' show AgentManagementFactory;
 
 /// One instance per application window. A view may be removed at the narrow
 /// breakpoint without disconnecting the agent or disposing its editor.
@@ -19,9 +20,12 @@ class WorkbenchRuntime {
   WorkbenchRuntime({
     required WorkbenchChannel channel,
     required ClientStorage storage,
+    required this.localAgents,
     this.platform = const ClientPlatform(),
   }) : records = LocalRecords(storage),
-       directory = DirectoryController(ClientApi(channel)) {
+       directory = DirectoryController(
+         ClientApi(localAgents == null ? ControllerChannel(channel) : channel),
+       ) {
     preferences = ClientPreferences(records);
     sessions = SessionController(
       directory,
@@ -37,6 +41,7 @@ class WorkbenchRuntime {
     sessions.addListener(_changed);
   }
   final ClientPlatform platform;
+  final AgentManagementFactory? localAgents;
   final LocalRecords records;
   final DirectoryController directory;
   late final ClientPreferences preferences;
@@ -109,6 +114,7 @@ class WorkbenchRuntime {
       error: d.problem != null,
       refreshing: d.refreshing,
       busy: s.selecting,
+      controllerOnly: localAgents == null,
       themeMode: preferences.mode,
       pageStates: d.pages,
     );
@@ -159,6 +165,10 @@ class WorkbenchRuntime {
       'workspaces' => Endpoint.workspaces,
       _ => throw const ClientFailure('unsupported_capability'),
     };
+    final request = ClientRequest(endpoint, body: payload);
+    if (localAgents == null && !ControllerChannel.allows(request)) {
+      throw const ClientFailure('unsupported_capability');
+    }
     if (!directory.online) throw const ClientFailure('not_connected');
     final pairing = endpoint == Endpoint.pairing;
     final action = payload['action'];
@@ -178,9 +188,7 @@ class WorkbenchRuntime {
           }.contains(action)
         : !const {'status', 'list', 'discover', 'nearby'}.contains(action);
     try {
-      final reply = await directory.api.call(
-        ClientRequest(endpoint, body: payload),
-      );
+      final reply = await directory.api.call(request);
       if (_closed) throw const ClientFailure('changed');
       if (flow != null &&
           flow == _pairingFlow &&

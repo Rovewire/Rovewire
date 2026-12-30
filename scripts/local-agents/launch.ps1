@@ -1,12 +1,17 @@
-param([ValidateSet('build','start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native, [string]$AdapterIntegration)
+param([ValidateSet('build','build-controller','start','status','stop','verify','verify-pi','verify-dsh')][string]$Action = 'start', [switch]$Native, [string]$AdapterIntegration)
 $ErrorActionPreference = 'Stop'
 if ($AdapterIntegration) { $env:ROVEWIRE_ADAPTER_INTEGRATION = $AdapterIntegration }
-if ($Native -and $Action -eq 'build') {
+$build = $Action -in @('build','build-controller')
+if ($Native -and $build) {
     Push-Location (Join-Path $PSScriptRoot '..\..\apps\web')
     try {
         & flutter.bat --no-version-check pub get --enforce-lockfile
         if ($LASTEXITCODE) { throw 'Flutter dependencies unavailable.' }
-        & flutter.bat --no-version-check build web --release --no-pub --no-web-resources-cdn
+        $target = @()
+        if ($Action -eq 'build-controller') {
+            $target = @('--target=lib/controller.dart', '--output=build/controller')
+        }
+        & flutter.bat --no-version-check build web --release --no-pub --no-web-resources-cdn @target
         exit $LASTEXITCODE
     } finally { Pop-Location }
 }
@@ -41,9 +46,9 @@ if (-not $script) {
 $arguments = @('-d',$distro,'--exec','/bin/bash',$script)
 $wsl = "$env:SystemRoot\System32\wsl.exe"
 
-if ($Action -eq 'build') {
+if ($build) {
     $entry = $script -replace '/[^/]+$', '/../../start.sh'
-    & $wsl -d $distro --exec /bin/bash $entry build
+    & $wsl -d $distro --exec /bin/bash $entry $Action
     exit $LASTEXITCODE
 }
 if ($Action -ne 'start') {

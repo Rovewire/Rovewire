@@ -6,7 +6,6 @@ import '../core/json.dart';
 import '../design/components.dart';
 import 'actions.dart';
 import 'controls.dart';
-import 'pages.dart';
 import 'pairing_controls.dart';
 import 'pairing_data.dart';
 import 'settings_data.dart';
@@ -476,7 +475,8 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
   }
 
   List<Widget> _setup(List<SettingSpec> rows) {
-    final discover = rows.first, invite = rows.last;
+    final discover = rows.firstWhere((row) => row.id == 'discover');
+    final invite = rows.where((row) => row.id == 'invite').firstOrNull;
     final finding = _intent == 'discover', showing = _intent == 'invite';
     final disabled = blocked || _syncing;
     return [
@@ -508,17 +508,18 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
             ),
             key: ValueKey(d.id),
           ),
-      widget.anchor(
-        invite,
-        SettingRow(
-          invite.label,
-          invite.note,
-          RwButton(
-            label: showing ? '隐藏配对信息' : '显示配对信息',
-            onPressed: disabled || finding ? null : () => _start('invite'),
+      if (invite != null)
+        widget.anchor(
+          invite,
+          SettingRow(
+            invite.label,
+            invite.note,
+            RwButton(
+              label: showing ? '隐藏配对信息' : '显示配对信息',
+              onPressed: disabled || finding ? null : () => _start('invite'),
+            ),
           ),
         ),
-      ),
       if (showing && _progress.isNotEmpty) Detail(_progress, live: true),
       if (showing && _reply != null && _expires > now) _credentials(_reply!),
     ];
@@ -557,7 +558,7 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
         SettingRow(
           rows[1].label,
           rows[1].note,
-          p.host
+          p.host && widget.data.management != null
               ? RwButton(
                   label: _options != null
                       ? '取消调整'

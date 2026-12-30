@@ -29,6 +29,22 @@ Check the host's declared operations and the binding's current permissions.
 When the service does not manage installations, offer diagnostics and a
 catalog refresh. Only a managing service can offer discovery or installation.
 
+## Client composition
+
+The desktop and default Web entries pass the
+[local Agent module](../../packages/ui/lib/local_agents.dart) to the runtime.
+It supplies the setup flow, settings pages, search entries and diagnostic
+state for the capabilities reported by the service. The shared entry library
+must remain independent of the module.
+
+The [controller entry](../../apps/web/lib/controller.dart) passes
+`localAgents: null`. This keeps the implementation outside the compiled
+application. The controller channel also filters mixed catalogs and status
+events, allows pairing as a controller and limits session operations to
+paired bindings. Service authorization still applies to every request.
+The [source guide](../../scripts/local-agents/README.md#building-a-controller-for-paired-sessions)
+covers both build commands.
+
 ## Layout and navigation
 
 Use the available pane size when deciding whether a tool docks or floats.
@@ -36,6 +52,11 @@ Keep the conversation and the selected workspace stable during a resize.
 Closing the left pane must preserve the selection and the state of the
 right pane. Preserve editor focus, text selection, pending files and scroll
 position when the available width changes.
+
+The desktop caption and navigation share one continuous surface (L1).
+Round the upper-left corner of the canvas (L0) where they meet. Keep the
+outer window edges and single-pane layouts square. Restore appearance before
+the first frame, and read the current theme inside open routes and menus.
 
 Use shared surface, typography, icon and motion tokens. Check both themes,
 high contrast, keyboard focus, touch targets and reduced motion. A transition
@@ -149,3 +170,19 @@ Include a 390-pixel layout, an intermediate width and a wide desktop in
 visual checks. Verify input methods, attachments, scroll anchors, read-only
 access, switching devices, reconnection and cancellation. Use release
 builds and record frame timings separately from screenshot capture.
+
+To check the modules included by the Web compiler, build both targets with
+source maps in the same checkout. The local server excludes maps from its
+public file list.
+
+~~~sh
+(
+  cd apps/web
+  flutter pub get --enforce-lockfile
+  flutter build web --release --no-pub --no-web-resources-cdn --source-maps
+  flutter build web --release --no-pub --no-web-resources-cdn --source-maps --target=lib/controller.dart --output=build/controller
+)
+ROVEWIRE_TEST_WEB_ROOT="$PWD/apps/web/build/web" \
+ROVEWIRE_TEST_CONTROLLER_ROOT="$PWD/apps/web/build/controller" \
+node --test scripts/local-agents/flutter-site.test.mjs
+~~~

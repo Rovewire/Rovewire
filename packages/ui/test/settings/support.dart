@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/src/core/json.dart';
 import 'package:rovewire_ui/src/design/components.dart';
 import 'package:rovewire_ui/src/settings/settings.dart';
@@ -70,6 +71,7 @@ class Harness {
     view,
     {},
     prefs,
+    localAgents: localAgents,
     connected: online,
     session: session,
     workspaceBusy: workspaceBusy,
@@ -100,11 +102,7 @@ class Harness {
     await tester.pumpWidget(
       wrap(
         onboarding
-            ? AgentOnboarding(
-                data: data,
-                onAction: action,
-                onClose: () => closed++,
-              )
+            ? data.management!.onboarding(data, action, () => closed++)
             : WorkbenchSettings(
                 key: key,
                 data: data,

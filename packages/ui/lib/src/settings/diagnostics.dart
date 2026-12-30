@@ -210,37 +210,12 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
   ]);
 
   Widget _agentStatus() {
-    final directory = data.connections;
-    final valid =
-        directory?.installations
-            .where((row) => !row.ignored && directory.valid(row))
-            .toList() ??
-        [];
-    final available = <String, String>{
-      for (final row in valid)
-        if (!row.missing) row.agent: row.label,
-    };
-    final failed = valid.any(
-      (row) =>
-          row.error.isNotEmpty ||
-          (row.selected && row.enabled == true && row.missing),
-    );
-    final inProgress = valid.where((row) => row.phase.isNotEmpty).firstOrNull;
-    final linked = valid.any((row) => row.connected && !row.missing);
-    final current =
-        data.online && data.gateway == 'ready' && !data.catalogError;
-    final (message, error) = switch (directory) {
-      _ when data.catalogError => ('暂时无法读取 Agent 列表', true),
-      _ when !current => (data.hasStatus ? '等待服务恢复后更新' : '等待本机服务', false),
-      _ when directory?.scanning == true => ('正在扫描本机 Agent', false),
-      _ when inProgress != null => (inProgress.phaseLabel, false),
-      _ when linked => ('正在获取 Agent 状态', false),
-      _ when failed => ('连接异常', true),
-      _ => ('尚未连接 Agent', false),
-    };
+    final overview = data.management?.overview(data);
+    if (overview == null) return _block([const Detail('暂无可用的远程 Agent。')]);
+    final (:message, :error, :available) = overview;
     return _block([
       _heading('Agent 连接', state: StatusLabel(message, error: error)),
-      if (current && directory != null && !directory.scanning) ...[
+      if (available != null) ...[
         if (available.isNotEmpty) ...[
           Detail('已发现 ${available.length} 种本机 Agent'),
           const SizedBox(height: 10),

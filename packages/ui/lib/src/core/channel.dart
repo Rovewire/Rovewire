@@ -143,6 +143,87 @@ abstract interface class WorkbenchChannel {
   Future<void> close();
 }
 
+/// The self-hosted service may serve both client builds. Keep the controller
+/// scoped to its paired catalog even if the service also has local agents.
+/// This is a client policy. The host still validates every session grant.
+class ControllerChannel implements WorkbenchChannel {
+  const ControllerChannel(this.source);
+  final WorkbenchChannel source;
+
+  static bool _remote(Object? key) => key is String && key.startsWith('lan-');
+
+  static Json _remoteView(Json data) {
+    final view = {...data}
+      ..remove('connections')
+      ..remove('importScopes');
+    for (final field in ['agents', 'hosts']) {
+      if (data[field] is Json) {
+        view[field] = <String, dynamic>{
+          for (final row in object(data[field]).entries)
+            if (_remote(row.key)) row.key: row.value,
+        };
+      }
+    }
+    for (final field in ['workspaces', 'sessions']) {
+      if (data[field] is List) {
+        view[field] = objects(
+          data[field],
+        ).where((row) => _remote(row['host'])).toList();
+      }
+    }
+    return view;
+  }
+
+  @override
+  Stream<ClientEvent> connect() => source
+      .connect()
+      .where((event) => event.type != 'connections.changed')
+      .map(
+        (event) => event.type == 'status.changed'
+            ? ClientEvent(event.type, _remoteView(event.data))
+            : event,
+      );
+
+  static bool allows(ClientRequest request) => switch (request.endpoint) {
+    Endpoint.connections ||
+    Endpoint.workspaces ||
+    Endpoint.pickWorkspace => false,
+    Endpoint.pairing => const {
+      'discover',
+      'inspect',
+      'join',
+      'cancel',
+      'retry',
+      'disconnect',
+      'unpair',
+    }.contains(request.body['action']),
+    Endpoint.create || Endpoint.bind => _remote(request.body['host']),
+    Endpoint.session => _remote(request.key),
+    Endpoint.subscribe => _remote(request.body['binding_id']),
+    Endpoint.readResource => _remote(
+      object(request.body['target'])['binding_id'],
+    ),
+    Endpoint.catalog =>
+      request.query['device'] != 'local' &&
+          (!request.query.containsKey('host') ||
+              _remote(request.query['host'])),
+    Endpoint.status || Endpoint.upload || Endpoint.saveCopy => true,
+  };
+
+  @override
+  Future<Json> request(ClientRequest request) async {
+    if (!allows(request)) throw const ClientFailure('unsupported_capability');
+    final result = await source.request(request);
+    return switch (request.endpoint) {
+      Endpoint.status || Endpoint.catalog => _remoteView(result),
+      _ => result,
+    };
+  }
+
+  @override
+  Future<void> close() => source.close();
+}
+
 class ClientFailure implements Exception {
   const ClientFailure(
     this.code, {

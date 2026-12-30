@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 import 'package:rovewire_ui/src/catalog/catalog.dart';
 import 'package:rovewire_ui/src/design/components.dart';
@@ -13,7 +14,11 @@ void main() {
   Future<void> open(WidgetTester t) async {
     t.platformDispatcher.platformBrightnessTestValue = Brightness.light;
     addTearDown(t.platformDispatcher.clearPlatformBrightnessTestValue);
-    runtime = WorkbenchRuntime(channel: Hub(), storage: MemoryStore());
+    runtime = WorkbenchRuntime(
+      localAgents: localAgents,
+      channel: Hub(),
+      storage: MemoryStore(),
+    );
     await t.pumpWidget(
       RovewireApp(
         runtime: runtime,
@@ -72,7 +77,11 @@ void main() {
         ..data['preferences-v1'] =
             '{"mode":"dark","appearance":{"preset":"tide"}}';
       final hub = Hub();
-      runtime = WorkbenchRuntime(channel: hub, storage: store);
+      runtime = WorkbenchRuntime(
+        localAgents: localAgents,
+        channel: hub,
+        storage: store,
+      );
       await runtime.preferencesReady;
       expect(hub.requests, isEmpty);
       await t.pumpWidget(RovewireApp(runtime: runtime));

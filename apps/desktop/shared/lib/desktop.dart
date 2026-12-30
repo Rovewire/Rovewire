@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/widgets.dart';
+import 'package:rovewire_ui/local_agents.dart';
 import 'package:rovewire_ui/rovewire_ui.dart';
 
 import 'caption.dart';
@@ -199,6 +200,7 @@ Future<void> runDesktop(WindowControls controls) async {
   await host.attach();
   late final WorkbenchRuntime runtime;
   runtime = WorkbenchRuntime(
+    localAgents: localAgents,
     channel: DesktopChannel(
       onCompletion: () => unawaited(
         host.notifyCompletion(

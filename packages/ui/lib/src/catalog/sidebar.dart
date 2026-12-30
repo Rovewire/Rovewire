@@ -596,6 +596,8 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       label: setup
           ? diagnose
                 ? '查看诊断'
+                : data.controllerOnly
+                ? '配对与连接'
                 : '连接 Agent'
           : '新建会话',
       icon: setup

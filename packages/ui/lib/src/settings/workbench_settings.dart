@@ -6,7 +6,6 @@ import '../core/json.dart';
 import '../design/components.dart';
 import 'actions.dart';
 import 'appearance.dart';
-import 'connections.dart';
 import 'controls.dart';
 import 'diagnostics.dart';
 import 'pages.dart';
@@ -26,7 +25,6 @@ class WorkbenchSettings extends StatefulWidget {
     this.onExit,
     this.desktop = false,
     this.visible = true,
-    this.canManage = true,
     this.canPair = true,
     this.onImportTheme,
     this.onExportTheme,
@@ -41,7 +39,7 @@ class WorkbenchSettings extends StatefulWidget {
   final Future<void> Function(String)? onGroupingChanged, onExportTheme;
   final Future<String?> Function()? onImportTheme;
   final Future<void> Function()? onExit;
-  final bool desktop, visible, canManage, canPair;
+  final bool desktop, visible, canPair;
   final double? sidebarWidth;
   final FocusNode? searchFocusNode;
   @override
@@ -525,6 +523,8 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   );
 
   Widget _content(SettingsPageInfo info) {
+    final custom = info.pane;
+    if (custom != null) return custom(info, data, widget.onAction, _anchor);
     switch (info.id) {
       case 'appearance':
         return AppearancePane(
@@ -536,21 +536,6 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
           saving: _saving,
           onImport: widget.onImportTheme,
           onExport: widget.onExportTheme,
-        );
-      case 'agents':
-      case 'adapters':
-        return ConnectionPane(
-          data: data,
-          onAction: widget.onAction,
-          updates: info.id == 'adapters',
-          manage: widget.canManage,
-        );
-      case 'workspaces':
-        return DirectoryPane(
-          data: data,
-          onAction: widget.onAction,
-          anchor: _anchor,
-          row: info.groups.values.first.first,
         );
       case 'pairing':
         return PairingPane(
@@ -661,7 +646,6 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
       data,
       desktop: widget.desktop,
       canExit: widget.onExit != null,
-      manage: widget.canManage,
       pairing: widget.canPair,
       apple: platform == TargetPlatform.macOS || platform == TargetPlatform.iOS,
     );
@@ -773,7 +757,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                             data: data,
                             initialTab: tab,
                             handleBack: false,
-                            onManageAgents: widget.canManage
+                            onManageAgents: data.management != null
                                 ? () {
                                     navigate('agents');
                                     widget.onPageChanged?.call('agents');

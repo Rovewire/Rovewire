@@ -621,8 +621,15 @@ class _CreateState extends State<_Create> {
                 if (data.notice.isNotEmpty)
                   _Notice(
                     data.notice,
-                    action: data.needsAgent
-                        ? 'Agent 与连接'
+                    action:
+                        data.controllerOnly &&
+                            !data.pairingAvailable &&
+                            data.needsAgent
+                        ? '查看诊断'
+                        : data.needsAgent
+                        ? data.controllerOnly
+                              ? '配对与连接'
+                              : 'Agent 与连接'
                         : data.error
                         ? '重试'
                         : !data.ready && !data.starting

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,5 +77,25 @@ test('a built release includes the self-hosted renderer and local fonts',
       const res = await get('/'+name);
       assert.equal(res.status,200,name);
       assert.ok((await res.arrayBuffer()).byteLength>0,name);
+    }
+  });
+
+test('the controller build retains pairing and sessions but omits local Agent management',
+  {skip:!process.env.ROVEWIRE_TEST_CONTROLLER_ROOT},async t => {
+    for (const [root, local] of [
+      [process.env.ROVEWIRE_TEST_WEB_ROOT, true],
+      [process.env.ROVEWIRE_TEST_CONTROLLER_ROOT, false],
+    ]) {
+      assert.ok(root,'Provide both Web builds with --source-maps');
+      const get = await server(t,root);
+      assert.equal((await get('/main.dart.js.map')).status,404);
+      const map = JSON.parse(readFileSync(join(root,'main.dart.js.map'),'utf8'));
+      const modules = new Set(map.sources.map(path => path.split('/lib/src/').at(-1)));
+      for (const file of ['settings/pairing.dart','core/session.dart']) {
+        assert.ok(modules.has(file),file);
+      }
+      for (const file of ['settings/connections.dart','settings/connections_data.dart']) {
+        assert.equal(modules.has(file),local,file);
+      }
     }
   });

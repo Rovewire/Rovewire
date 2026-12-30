@@ -1,10 +1,68 @@
+import 'package:flutter/widgets.dart';
 import '../core/json.dart';
 import '../design/appearance_data.dart';
-import 'connections_data.dart';
 import 'diagnostic_data.dart';
 import 'pairing_data.dart';
 
 typedef SettingsAction = Future<Json> Function(String op, Json payload);
+
+class SettingSpec {
+  const SettingSpec(
+    this.id,
+    this.label, [
+    this.note = '',
+    this.keywords = '',
+    this.keys = const [],
+  ]);
+  final String id, label, note, keywords;
+  final List<String> keys;
+}
+
+typedef SettingsPane =
+    Widget Function(
+      SettingsPageInfo page,
+      SettingsData data,
+      SettingsAction action,
+      Widget Function(SettingSpec, Widget) anchor,
+    );
+
+class SettingsPageInfo {
+  const SettingsPageInfo(
+    this.id,
+    this.title,
+    this.description,
+    this.icon,
+    this.groups, {
+    this.keywords = '',
+    this.app = false,
+    this.pane,
+  });
+  final String id, title, description, keywords;
+  final IconData icon;
+  final bool app;
+  final SettingsPane? pane;
+  final Map<String, List<SettingSpec>> groups;
+}
+
+/// A full client supplies a projection of the current service snapshot.
+/// Absent modules contribute neither pages nor actions to the workbench.
+typedef AgentManagementFactory = AgentManagement Function(Json status);
+typedef AgentOverview = ({
+  String message,
+  bool error,
+  Map<String, String>? available,
+});
+
+abstract interface class AgentManagement {
+  bool get canManageDirectories;
+  List<SettingsPageInfo> pages(SettingsData data);
+  Widget onboarding(
+    SettingsData data,
+    SettingsAction action,
+    VoidCallback close,
+  );
+  AgentOverview overview(SettingsData data);
+}
 
 const groupings = {
   'workspace': '工作区 → 会话',
@@ -25,6 +83,7 @@ class SettingsData {
     Json status,
     Json catalog,
     Json preferences, {
+    AgentManagementFactory? localAgents,
     this.connected = true,
     this.sessionReady = true,
     this.workspaceBusy = false,
@@ -47,9 +106,7 @@ class SettingsData {
        environment = environmentLabel(
          string(status['environment'], string(catalog['environment'])),
        ),
-       connections = status['connections'] is Json
-           ? ConnectionData(object(status['connections']))
-           : null,
+       management = localAgents?.call(status),
        lan = LanData.fromStatus(status),
        hosts = DiagnosticHost.project(status, catalog),
        model = string(status['model']),
@@ -92,7 +149,7 @@ class SettingsData {
       uploading,
       bindingReady;
   final double zoom;
-  final ConnectionData? connections;
+  final AgentManagement? management;
   final LanData? lan;
   final List<DiagnosticHost> hosts;
   final DiagnosticSession? current;
@@ -103,10 +160,8 @@ class SettingsData {
   static double _zoom(Object? scale) =>
       scale is num && scale.isFinite ? scale.clamp(.8, 1.5).toDouble() : 1;
   bool get online => connected && sessionReady && ready && gateway != 'error';
-  bool get showOnboarding => online && connections?.showOnboarding == true;
   bool get canManageDirectories =>
-      online && !workspaceBusy && connections?.updating == false;
-  bool get hasAgents => connections != null || hosts.isNotEmpty;
+      online && !workspaceBusy && management?.canManageDirectories == true;
   String get summary {
     if (!hasStatus) return '正在连接';
     if (gateway == 'starting') return '正在启动';
