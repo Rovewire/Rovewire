@@ -1,6 +1,9 @@
-# Windows x64 installer release
+# Windows x64 and ARM64 installer release
 
-Distribute only `Rovewire-<release_version>-windows-amd64-setup.exe`.
+Publish a single release with `Rovewire-<release_version>-windows-amd64-setup.exe`
+and `Rovewire-<release_version>-windows-arm64-setup.exe`. The Inno Setup 7
+bootstrap runs as x64 on Windows 11 on Arm. The installed Flutter application,
+Node, launcher and Gateway run natively.
 The intermediate ZIP is an internal input to the installer and the launcher
 tests. Keep it, the test installers and the workflow metadata out of the
 public assets. The release body carries the download link, SHA-256 and changes.
@@ -37,9 +40,9 @@ this workflow have this provenance. Dry runs and local packages do not.
 ## Build locally
 
 Run in PowerShell 7.2 or newer from a clean checkout. Use the stable Rust
-x86_64-pc-windows-msvc toolchain, Visual Studio x64 build tools including
+MSVC toolchain for the host (x86_64 or aarch64), Visual Studio C++ build tools including
 dumpbin, Flutter 3.50.2 and the GitHub CLI. Set CARGO_TARGET_DIR to a writable
-build directory outside the checkout. Use an x64 developer shell and a fresh
+build directory outside the checkout. Use a native developer shell and a fresh
 local Windows directory for each output. The build uses the portable
 [Inno Setup](https://jrsoftware.org/isinfo.php) 7.1.1 compiler. Its bootstrap
 checks the download digest and Authenticode publisher. End users need no
@@ -61,7 +64,7 @@ with its original line endings. No npm install or network access during
 staging is required. Cargo needs its locked dependencies available.
 
 Download the paired release once, before offline staging. Keep the integration
-ZIP, catalog, signed index and all Windows x64 adapter ZIPs in a new directory.
+ZIP, catalog, signed index and all matching Windows adapter ZIPs in a new directory.
 The packager rejects missing or extra files. Store license files, checksums and
 build outputs elsewhere.
 
@@ -69,10 +72,12 @@ build outputs elsewhere.
 $env:CARGO_TARGET_DIR = 'D:\build\rust'
 $node = 'C:\Program Files\nodejs\node.exe'
 $version = (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version
-$inputs = Join-Path 'D:\inputs' "adapters-$version"
+$arch = node -p 'process.arch'
+$suffix = if ($arch -eq 'arm64') { '-arm64' } else { '' }
+$inputs = Join-Path 'D:\inputs' "adapters-$version-$arch"
 New-Item -ItemType Directory -Path $inputs -ErrorAction Stop | Out-Null
-$asset = "rovewire-integration-v$version.zip"
-gh release download "v$version" --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern index.json --pattern $asset --pattern "*-windows-x64-v$version.zip" --dir $inputs
+$asset = "rovewire-integration$suffix-v$version.zip"
+gh release download "v$version" --repo Rovewire/Rovewire-Adapter --pattern "catalog$suffix.json" --pattern "index$suffix.json" --pattern $asset --pattern "*-windows-$arch-v$version.zip" --dir $inputs
 if ($LASTEXITCODE) { throw 'Could not download paired adapters' }
 $integration = Join-Path $inputs $asset
 $out = 'D:\build\payload'
@@ -84,7 +89,7 @@ try { flutter --no-version-check pub get --enforce-lockfile } finally { Pop-Loca
 $packaging = './apps/desktop/windows/packaging'
 & "$packaging/compiler.ps1" -OutDir D:\build\compiler
 & "$packaging/portable.ps1" -Integration $integration -NodeExe $node -NodeLicense D:\inputs\Node-LICENSE -OutDir $out -Dumpbin $dumpbin
-$zip = "$out\Rovewire-windows-x64.zip"
+$zip = "$out\Rovewire-windows-$arch.zip"
 $build = @{
     PortableZip = $zip
     Integration = $integration
@@ -153,7 +158,7 @@ using `verify-release-install.ps1`. This last check uses real per-user folders.
 
 ## Launcher acceptance
 
-Run on a fresh, disposable, non-elevated Windows x64 account. The check
+Run on a fresh, disposable, non-elevated Windows x64 or ARM64 account. The check
 requires an unused application data folder and reserves TCP 17860 and UDP
 17864 for its port-conflict scenario. It creates an exit-on-close preference
 in that profile. It leaves the profile and final copy for inspection.
@@ -175,7 +180,7 @@ A clean computer and physical network isolation require separate runs.
 ## Automated GitHub Release
 
 The desktop release workflow lives at `.github/workflows/release.yml` and runs
-manually on `windows-2022` with the MSVC x64 toolchain. It only runs when started
+on `windows-2022` and `windows-11-arm` with native MSVC toolchains. It only runs when started
 by hand from **GitHub > Actions > Release desktop > Run workflow**. It never
 triggers on ordinary pushes and never commits changelogs back to `main`.
 
@@ -187,9 +192,14 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `catalog_version` from
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
-- `dry_run` (boolean, default `true`): when `true`, the workflow builds,
-  verifies, generates release notes and a local manifest, and uploads just
-  `Rovewire-<release_version>-windows-amd64-setup.exe` as a direct artifact. It
+- `adapter_test_run` optionally selects a dry-run artifact from the Adapter
+  release workflow. Set `adapter_version` to that run's version. The runner
+  freezes both catalogs and the ephemeral public key in a disposable local
+  commit. These installers are for isolated testing only. Production runs
+  reject this input and require both reviewed locks from the checked-out commit.
+- With `dry_run` enabled (the default), the workflow builds,
+  verifies, generates release notes and a local manifest, and uploads
+  both installers as separate direct artifacts. It
   creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
   only for a production release from the checked-out commit on `main`.
 
@@ -214,13 +224,13 @@ save. Configure the reviewers before running with `dry_run=false`.
   six-part `<release_version>` (for example `0.0.1.26.1224.1`, with no `v` or
   `Rovewire` prefix). Never reuse a published tag for the installer transition.
 - The local `release-manifest.json` has matching `release_version` and
-  `adapter_version` fields and one `desktop-installer` entry for Windows amd64.
-  The entry records the installer name, URL, byte size, SHA-256 and the
+  `adapter_version` fields and a `desktop-installer` entry per architecture.
+  Each entry records the installer name, URL, byte size, SHA-256 and the
   paired version of each adapter in the embedded catalog under `bundled_adapters`.
-  Users download the individual adapter archives separately.
+  The installer includes the verified adapter archives.
 - Before publishing, the workflow checks that the draft has exactly the
-  expected asset and release notes, downloads the installer again and checks
-  its size and digest against the local manifest. GitHub's automatically
+  expected assets and notes, downloads both installers again and checks
+  their sizes and digests against the local manifest. GitHub's automatically
   generated source archives are separate from uploaded release assets.
 
 ### Runtime pin and trusted update key
@@ -247,7 +257,11 @@ save. Configure the reviewers before running with `dry_run=false`.
 
 A desktop build pins its Adapter integration bundle in
 `apps/desktop/shared/adapter-assets.lock.json` and its offline adapter catalog
-and discovery rules in `apps/desktop/shared/launcher/rules/`.
+and discovery rules in `apps/desktop/shared/launcher/rules/` for x64.
+ARM64 keeps a separate lock, catalog and rules under `launcher/rules/arm64/`.
+Both sets must match the same Adapter commit, version and R3 digest.
+The first dual release requires pairing both targets after publishing the
+corresponding Adapter version. Earlier releases only supply the x64 set.
 
 The published five-adapter catalog contains `codex`, `claude-code`,
 `antigravity`, `dsh` and `pi`. The expanded catalog adds `zcode`,
@@ -264,7 +278,9 @@ or an authenticated selection for that adapter. Installing an update does
 not change the pinned catalog or other installed adapters.
 
 The desktop and Adapter releases share a six-part `release_version`, such
-as `0.0.1.26.1224.1`. The following rules apply to each release.
+as `0.0.1.26.1224.1`. The examples below use x64. On ARM64 use `catalog-arm64.json`, `index-arm64.json`,
+`rovewire-integration-arm64-v<version>.zip` and `-windows-arm64-` packages.
+Internal filenames inside each bundle stay the same.
 
 - `lock.tag` equals `v<release_version>` (for example `v0.0.1.26.1224.1`) and
   `lock.asset` equals `rovewire-integration-v<release_version>.zip` (for example
@@ -297,9 +313,10 @@ your computer with GitHub CLI (`gh`) authenticated:
 
 ```sh
 git switch -c chore/pair-adapters-<release_version> main
-node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>
+node scripts/distribution/update-adapter-pairing.mjs --arch x64 --adapter-version <release_version>
+node scripts/distribution/update-adapter-pairing.mjs --arch arm64 --adapter-version <release_version>
 # Review the lock and rules changes, run tests, then commit:
-git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules scripts/distribution/node-windows-x64.json
+git add apps/desktop/shared/adapter-assets.lock.json apps/desktop/shared/launcher/rules scripts/distribution/node-windows-*.json
 git commit -m "chore: pair v<release_version>"
 git push -u origin chore/pair-adapters-<release_version>
 gh pr create --base main --title "chore: pair v<release_version>" --body "Update Adapter release pairing."

@@ -623,7 +623,7 @@ test('updatePairing CLI --from-dir updates by six-part version and offline verif
     assert.equal(out.releaseVersion, VERSION);
     assert.equal(out.tag, 'v' + VERSION);
     assert.equal(out.asset, fixture.assetName);
-    const verified = execFileSync(process.execPath, [verifyScript, '--root', root, '--integration', join(from, fixture.assetName), '--catalog', join(from, 'catalog.json')], { encoding: 'utf8' });
+    const verified = execFileSync(process.execPath, [verifyScript, '--arch', 'x64', '--root', root, '--integration', join(from, fixture.assetName), '--catalog', join(from, 'catalog.json')], { encoding: 'utf8' });
     assert.deepEqual(JSON.parse(verified), { ok: true, adapterVersion: VERSION });
     const explicit = updatePairing({ root, adapterVersion: VERSION, releaseVersion: VERSION, fromDir: from });
     assert.equal(explicit.releaseVersion, VERSION);

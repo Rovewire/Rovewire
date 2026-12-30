@@ -15,7 +15,7 @@ $Integration = (Resolve-Path -LiteralPath $Integration).ProviderPath
 $NodeExe = (Resolve-Path -LiteralPath $NodeExe).ProviderPath
 $NodeLicense = (Resolve-Path -LiteralPath $NodeLicense).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
-$arch = (& $NodeExe -p 'process.arch')
+$arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($arch -cnotin 'x64','arm64') { throw 'Unsupported Windows architecture' }
 $zip = "$OutDir\Rovewire-windows-$arch.zip"
 if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$OutDir\SHA256SUMS")) {

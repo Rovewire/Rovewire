@@ -11,7 +11,7 @@ The original reference workflow is a remote project test run. One peer offers it
 
 ## Install Rovewire on Windows
 
-1. Download the **Windows x64 setup EXE** from the [desktop releases](https://github.com/Rovewire/Rovewire/releases).
+1. Download the **Windows setup EXE** for your CPU (`amd64` for Intel/AMD or `arm64` for Windows 11 on Arm) from the [desktop releases](https://github.com/Rovewire/Rovewire/releases).
    The installer includes the desktop runtime. You can install offline.
    Windows may display **Unknown publisher**. Check the release's SHA-256 or
    [verify the build provenance](scripts/distribution/README.md#verify-an-official-installer)
@@ -48,10 +48,11 @@ It runs separately with its own settings and drafts.
 
 The Windows installer includes the matching adapter packages. Install your
 Agent separately, then select **Connect** to use the verified bundled
-adapter offline. For a manual import, choose the official Windows x64 ZIP
-and keep its release's signed `index.json` beside it. Rovewire checks the
-[update index](https://github.com/Rovewire/Rovewire-Adapter/releases/latest/download/index.json)
-when online and installs updates only on request.
+adapter offline. For a manual import, download the ZIP and signed index from
+the same [Adapter release](https://github.com/Rovewire/Rovewire-Adapter/releases).
+Keep the matching pair together. Use `windows-x64` and `index.json` on AMD64,
+or `windows-arm64` and `index-arm64.json` on ARM64. Native agent executables
+must also match your CPU. Rovewire checks the matching update index when online and installs updates only on request.
 
 ## Connect two desktop workbenches
 

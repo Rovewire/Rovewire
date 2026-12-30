@@ -177,8 +177,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:ROVEWIRE_GATEWAY_BIN = Join-Path $env:CARGO_TARGET_DIR 'debug/rovewire-gateway.exe'
-          node --test 'apps/desktop/shared/service/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
-          if ($LASTEXITCODE) { throw 'Node tests failed' }
+          # Test the repository trust anchor even when this dry run pairs an ephemeral index.
+          $key = 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'
+          try {
+            git restore --source=$env:GITHUB_SHA --worktree -- $key
+            if ($LASTEXITCODE) { throw 'Could not select the committed public key' }
+            node --test 'apps/desktop/shared/service/*.test.mjs' 'scripts/local-agents/*.test.mjs' 'scripts/*.test.mjs' 'scripts/distribution/*.test.mjs'
+            if ($LASTEXITCODE) { throw 'Node tests failed' }
+          } finally {
+            git restore --source=HEAD --worktree -- $key
+            if ($LASTEXITCODE) { throw 'Could not restore the paired public key' }
+          }
 
       - name: Prepare pinned Flutter for the shared workbench
         shell: pwsh

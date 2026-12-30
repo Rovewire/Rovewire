@@ -42,7 +42,7 @@ test('upgrades gate the production build and its own installation gates upload',
 test('both native installers and a verified draft gate publishing', () => {
   assert.match(workflow, /runner: windows-2022, arch: x64, label: amd64, rust: x86_64/);
   assert.match(workflow, /runner: windows-11-arm, arch: arm64, label: arm64, rust: aarch64/);
-  assert.match(workflow, /release:\n    needs: build/);
+  assert.match(workflow, /release:\r?\n    needs: build/);
   const upload = stepContaining('actions/upload-artifact@');
   assert.match(upload, /matrix.label .*?-setup.exe/);
   assert.match(upload, /archive: false/);
