@@ -62,6 +62,25 @@ Future<void> showCatalogCreate(
   ),
 );
 
+/// Project shortcuts either stay above the list or share its scroll position.
+enum CatalogPlacement { fixed, scrolling }
+
+class CatalogShortcut {
+  const CatalogShortcut({
+    required this.placement,
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.selected = false,
+  });
+
+  final CatalogPlacement placement;
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final bool selected;
+}
+
 class CatalogSidebar extends StatefulWidget {
   const CatalogSidebar({
     super.key,
@@ -77,6 +96,8 @@ class CatalogSidebar extends StatefulWidget {
     this.brand,
     this.onSearch,
     this.onNew,
+    this.moreSelected = false,
+    this.shortcuts = const [],
     this.initialPreferences = const {},
     this.grouping,
   });
@@ -91,6 +112,8 @@ class CatalogSidebar extends StatefulWidget {
   final Object? panelGroup;
   final Widget? brand;
   final VoidCallback? onSearch, onNew;
+  final bool moreSelected;
+  final List<CatalogShortcut> shortcuts;
   final Json initialPreferences;
 
   /// An optional external grouping preference, for changes from Settings.
@@ -121,10 +144,16 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   String? _reveal;
   bool _scheduled = false;
   CatalogData get data => widget.data;
+  // Project filters stay selected while the recent inbox shows every chat.
+  CatalogFilter get _activeFilter =>
+      _prefs.recent ? CatalogFilter.all : _filter;
+  CatalogDevice get _activeDevice =>
+      _prefs.recent ? CatalogDevice.all : _device;
+  String get _activeHost => _prefs.recent ? '' : _host;
   bool get _filtered =>
-      _filter != CatalogFilter.all ||
-      _host.isNotEmpty ||
-      _device != CatalogDevice.all;
+      _activeFilter != CatalogFilter.all ||
+      _activeHost.isNotEmpty ||
+      _activeDevice != CatalogDevice.all;
   double _before = 0;
   bool get _compact => MediaQuery.sizeOf(context).width <= 780;
   bool get _short => MediaQuery.sizeOf(context).height <= 480;
@@ -148,6 +177,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   @override
   void didUpdateWidget(CatalogSidebar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.shortcuts != widget.shortcuts) _position();
     // Local preferences can arrive after the first connection frame. A
     // delayed read must never undo an interaction made in the meantime.
     final initialRead =
@@ -226,9 +256,9 @@ class _CatalogSidebarState extends State<CatalogSidebar>
           grouping: _prefs.grouping,
           recent: _prefs.recent,
           folds: _prefs.folds,
-          host: _host,
-          device: _device,
-          filter: _filter,
+          host: _activeHost,
+          device: _activeDevice,
+          filter: _activeFilter,
           revealKey: _reveal,
         );
     _prefs.folds.removeAll(next.revealed);
@@ -324,7 +354,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   }
 
   void _search() {
-    if (widget.onSearch != null && _device == CatalogDevice.all) {
+    if (widget.onSearch != null && _activeDevice == CatalogDevice.all) {
       return widget.onSearch!();
     }
     showCatalogSearch(
@@ -333,7 +363,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       live: _live,
       onSelect: _select,
       onAction: _action,
-      device: _device,
+      device: _activeDevice,
     );
   }
 
@@ -400,6 +430,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     final entry = _view.entries[index];
     final group = entry.group, session = entry.session;
     final selected =
+        !widget.moreSelected &&
         session != null &&
         session.key.isNotEmpty &&
         session.key == widget.selectedKey;
@@ -485,7 +516,14 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                     child: Column(
                       key: _prefix,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: _notices(),
+                      children: [
+                        _more(),
+                        if (!_prefs.recent) ...[
+                          ..._shortcuts(CatalogPlacement.scrolling),
+                          if (!_setup) _workspaceTools(compact),
+                        ],
+                        ..._notices(),
+                      ],
                     ),
                   ),
                   SliverFixedExtentList.builder(
@@ -532,9 +570,15 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       );
     }
 
-    if (_device != CatalogDevice.all)
+    if (_activeFilter != CatalogFilter.all)
+      clear(
+        '${_filter.label} ${_view.count(_filter)}',
+        () => _filter = CatalogFilter.all,
+      );
+    if (_activeDevice != CatalogDevice.all)
       clear(_device.label(data), () => _device = CatalogDevice.all);
-    if (_host.isNotEmpty) clear(data.agents[_host]!.label, () => _host = '');
+    if (_activeHost.isNotEmpty)
+      clear(data.agents[_activeHost]!.label, () => _host = '');
     final unavailable = data.agents.values
         .where((a) => !a.connected && !a.failed)
         .map((a) => a.label);
@@ -556,7 +600,7 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       );
     } else if (_view.entries.isEmpty) {
       notices.add(
-        _Notice(switch (_filter) {
+        _Notice(switch (_activeFilter) {
           CatalogFilter.awaiting => '暂无待处理会话',
           CatalogFilter.running => '当前没有运行中的对话',
           CatalogFilter.all =>
@@ -569,50 +613,164 @@ class _CatalogSidebarState extends State<CatalogSidebar>
     return notices;
   }
 
-  Widget _header(bool compact) {
+  double get _commandHeight {
     final t = context.rw;
-    final height = math.max(
-      _short
-          ? 35.0
-          : compact
-          ? 43.0
-          : 35.0,
+    return math.max(
+      _compact && !_short ? 44.0 : 35.0,
       t.uiSize + (_short ? 21 : 22) + t.density,
     );
-    final failed = data.connected && !data.ready && !data.starting;
-    final setup = data.needsAgent || failed && data.sessions.isEmpty;
-    final diagnose = failed || data.requiresHostSetup;
-    final filter = Builder(
-      builder: (anchor) => RwIconButton(
-        icon: LucideIcons.listFilter,
-        size: 18,
-        extent: compact ? 40 : 30,
-        tooltip: '筛选与分组',
-        selected: _filtered,
-        onPressed: () => _filters(anchor),
+  }
+
+  Iterable<Widget> _shortcuts(CatalogPlacement placement) sync* {
+    for (final item in widget.shortcuts) {
+      if (item.placement != placement) continue;
+      yield _Command(
+        label: item.label,
+        icon: item.icon,
+        onTap: item.onPressed,
+        height: _commandHeight,
+        alignLeft: true,
+        active: item.selected,
+      );
+    }
+  }
+
+  Widget _more() => _Command(
+    label: '更多',
+    icon: LucideIcons.layoutGrid,
+    active: widget.moreSelected,
+    alignLeft: true,
+    height: _commandHeight,
+    onTap: () => _action('more'),
+  );
+
+  bool get _failed => data.connected && !data.ready && !data.starting;
+  bool get _setup => data.needsAgent || _failed && data.sessions.isEmpty;
+
+  Widget _workspaceTools(bool compact) {
+    final t = context.rw;
+    final extent = compact ? 44.0 : 34.0;
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 9,
+        right: compact ? 0 : 4,
+        top: compact ? 4 : 8,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              '工作区管理',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: t.uiSize,
+                color: t.muted,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          Builder(
+            builder: (anchor) => RwIconButton(
+              icon: LucideIcons.slidersHorizontal,
+              size: compact ? 18 : 16,
+              extent: extent,
+              color: t.muted,
+              tooltip: '筛选与分组',
+              selected: _filtered,
+              onPressed: () => _filters(anchor),
+            ),
+          ),
+          if (data.canAdd && !data.controllerOnly)
+            _AddWorkspace(
+              extent: extent,
+              onPressed: data.canCreate ? () => _action('newWorkspace') : null,
+            ),
+        ],
       ),
     );
-    final create = _Command(
-      label: setup
-          ? diagnose
-                ? '查看诊断'
-                : data.controllerOnly
-                ? '配对与连接'
-                : '连接 Agent'
-          : '新建会话',
-      icon: setup
-          ? diagnose
-                ? LucideIcons.activity
-                : LucideIcons.plug
-          : LucideIcons.plus,
-      height: height,
-      active: true,
-      onTap: setup && diagnose
-          ? () => _action('diagnostics')
-          : data.canCreate
-          ? _new
-          : null,
+  }
+
+  Widget _header(bool compact) {
+    final t = context.rw;
+    final height = _commandHeight;
+    final setup = _setup;
+    final diagnose = _failed || data.requiresHostSetup;
+    final recent = !setup && _prefs.recent;
+    final search = RwIconButton(
+      tooltip: setup ? '刷新会话目录' : '搜索会话 (Ctrl / ⌘ K)',
+      icon: setup ? LucideIcons.refreshCw : LucideIcons.search,
+      size: compact ? 18 : 16,
+      color: t.muted,
+      extent: compact ? 44 : 34,
+      onPressed: setup
+          ? data.refreshing
+                ? null
+                : () => _action('refresh')
+          : _search,
     );
+    final create = Row(
+      children: [
+        Expanded(
+          child: _Command(
+            label: setup
+                ? diagnose
+                      ? '查看诊断'
+                      : data.controllerOnly
+                      ? '配对与连接'
+                      : '连接 Agent'
+                : '新对话',
+            icon: setup
+                ? diagnose
+                      ? LucideIcons.activity
+                      : LucideIcons.plug
+                : LucideIcons.squarePen,
+            height: height,
+            alignLeft: true,
+            onTap: setup && diagnose
+                ? () => _action('diagnostics')
+                : data.canCreate
+                ? _new
+                : null,
+          ),
+        ),
+        if (setup && !_failed && !widget.desktop) search,
+      ],
+    );
+
+    // Equal side slots keep the view switch centered in both modes.
+    if (compact && !setup) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              children: [
+                const SizedBox(width: 44),
+                Expanded(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 232),
+                      child: _views(),
+                    ),
+                  ),
+                ),
+                if (widget.desktop) const SizedBox(width: 44) else search,
+              ],
+            ),
+          ),
+          if (!recent)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [create, ..._shortcuts(CatalogPlacement.fixed)],
+              ),
+            ),
+        ],
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Column(
@@ -635,60 +793,43 @@ class _CatalogSidebarState extends State<CatalogSidebar>
                           RovewireMark(width: 24, color: t.text),
                           const SizedBox(width: 5),
                           Flexible(
-                            child: Text(
-                              'Rovewire',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: t.text,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 19,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Rovewire',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: t.text,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 19,
+                                ),
                               ),
                             ),
                           ),
                         ],
                       ),
                 ),
-                if (!setup) filter,
-                if (!widget.desktop && widget.canCollapse && !compact)
+                if (!setup) search,
+                if (widget.canCollapse && !compact)
                   TapRegion(
                     groupId: widget.panelGroup,
                     child: RwIconButton(
                       icon: LucideIcons.panelLeft,
                       tooltip: '收起侧栏',
                       focusNode: widget.collapseFocus,
-                      size: 20,
-                      extent: 30,
+                      size: 17,
+                      extent: 34,
                       onPressed: () => _action('toggleSidebar'),
                     ),
                   ),
               ],
             ),
           ),
-          Row(
-            children: [
-              Expanded(child: create),
-              if (!widget.desktop && !(setup && failed)) ...[
-                const SizedBox(width: 6),
-                RwIconButton(
-                  tooltip: setup ? '刷新会话目录' : '搜索会话 (Ctrl / ⌘ K)',
-                  icon: setup ? LucideIcons.refreshCw : LucideIcons.search,
-                  size: 18,
-                  extent: height,
-                  onPressed: setup
-                      ? data.refreshing
-                            ? null
-                            : () => _action('refresh')
-                      : _search,
-                ),
-              ],
-            ],
-          ),
-          if (!setup)
-            Padding(
-              padding: EdgeInsets.only(top: _short ? 4 : 13, bottom: 7),
-              child: _views(),
-            ),
+          if (!setup) _views(),
+          if (!recent) create,
+          if (!setup && !recent) ..._shortcuts(CatalogPlacement.fixed),
+          if (setup) const SizedBox(height: 6),
         ],
       ),
     );
@@ -758,73 +899,89 @@ class _CatalogSidebarState extends State<CatalogSidebar>
   Widget _views() {
     final t = context.rw;
     final recent = _nextRecent ?? _prefs.recent;
-
+    final compact = _compact;
+    final height = compact && !_short ? 44.0 : 32.0;
     return LayoutBuilder(
       builder: (context, box) {
-        final available =
-            box.maxWidth *
-            14 /
-            MediaQuery.textScalerOf(context).scale(t.uiSize);
-        final labelled = available >= 312;
-        return Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Focus(
-              canRequestFocus: false,
-              onKeyEvent: (node, event) {
-                if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                final key = event.logicalKey;
-                if (key == LogicalKeyboardKey.arrowLeft ||
-                    key == LogicalKeyboardKey.home) {
-                  _switchView(false);
-                } else if (key == LogicalKeyboardKey.arrowRight ||
-                    key == LogicalKeyboardKey.end) {
-                  _switchView(true);
-                } else {
-                  return KeyEventResult.ignored;
-                }
-                return KeyEventResult.handled;
-              },
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+        final icons =
+            !compact &&
+            box.maxWidth >=
+                15.2 * MediaQuery.textScalerOf(context).scale(t.uiSize);
+        Widget tab(String label, IconData icon, bool isRecent) {
+          final selected = recent == isRecent;
+          void select() => _switchView(isRecent);
+          if (!compact) {
+            return _Command(
+              label: label,
+              icon: icons ? icon : null,
+              active: selected,
+              height: height,
+              onTap: select,
+            );
+          }
+          return RwAction(
+            selected: selected,
+            background: Colors.transparent,
+            onPressed: select,
+            child: SizedBox(
+              height: height,
+              child: Stack(
+                alignment: Alignment.center,
                 children: [
-                  Flexible(
-                    child: _Command(
-                      label: '工作区',
-                      active: !recent,
-                      onTap: () => _switchView(false),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: t.bodySize,
+                      color: selected ? t.text : t.muted,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                     ),
                   ),
-                  const SizedBox(width: 3),
-                  Flexible(
-                    child: _Command(
-                      label: '最近会话',
-                      active: recent,
-                      onTap: () => _switchView(true),
+                  if (selected)
+                    Positioned(
+                      bottom: 2,
+                      child: Container(
+                        width: 24,
+                        height: 2,
+                        decoration: BoxDecoration(
+                          color: t.accentBright,
+                          borderRadius: BorderRadius.circular(1),
+                        ),
+                      ),
                     ),
-                  ),
-                  if (data.canAdd) ...[
-                    const SizedBox(width: 3),
-                    _AddWorkspace(
-                      labelled: labelled,
-                      onPressed: data.canCreate
-                          ? () => _action('newWorkspace')
-                          : null,
-                    ),
-                  ],
                 ],
               ),
             ),
-            if (_filter != CatalogFilter.all)
-              _Command(
-                label: '${_filter.label} ${_view.count(_filter)}',
-                tooltip: '清除${_filter.label}筛选',
-                trailing: LucideIcons.x,
-                active: true,
-                onTap: () => _change(() => _filter = CatalogFilter.all),
-              ),
-          ],
+          );
+        }
+
+        return Padding(
+          padding: EdgeInsets.only(bottom: compact ? 0 : 5),
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (node, event) {
+              if (event is! KeyDownEvent) return KeyEventResult.ignored;
+              final key = event.logicalKey;
+              if (key == LogicalKeyboardKey.arrowLeft ||
+                  key == LogicalKeyboardKey.home) {
+                _switchView(false);
+              } else if (key == LogicalKeyboardKey.arrowRight ||
+                  key == LogicalKeyboardKey.end) {
+                _switchView(true);
+              } else {
+                return KeyEventResult.ignored;
+              }
+              return KeyEventResult.handled;
+            },
+
+            child: Row(
+              children: [
+                Expanded(child: tab('项目', LucideIcons.folders, false)),
+                Expanded(child: tab('最近对话', LucideIcons.messagesSquare, true)),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -832,38 +989,53 @@ class _CatalogSidebarState extends State<CatalogSidebar>
 
   Widget _footer(bool compact) {
     final t = context.rw;
-    return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 12, vertical: _short ? 2 : 7),
+    return Container(
+      decoration: compact
+          ? BoxDecoration(
+              border: Border(top: BorderSide(color: t.border)),
+            )
+          : null,
+      padding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: _short
+            ? 2
+            : compact
+            ? 4
+            : 7,
+      ),
       child: Row(
         children: [
           Expanded(
-            child: _Command(
-              label: '设置',
-              icon: LucideIcons.slidersHorizontal,
-              alignLeft: true,
-              height: _short
-                  ? math.max(34, t.uiSize + 20 + t.density)
-                  : compact
-                  ? 43
-                  : math.max(34, t.uiSize + 22 + t.density),
-              status: data.ready
-                  ? null
-                  : data.starting
-                  ? '正在连接'
-                  : data.connected
-                  ? '服务异常'
-                  : '正在重连',
-              onTap: () => _action('settings'),
+            child: Builder(
+              builder: (anchor) => _Command(
+                label: '设置',
+                icon: compact
+                    ? LucideIcons.settings
+                    : LucideIcons.slidersHorizontal,
+                alignLeft: true,
+                height: _commandHeight,
+                status: data.ready
+                    ? null
+                    : data.starting
+                    ? '正在连接'
+                    : data.connected
+                    ? '服务异常'
+                    : '正在重连',
+                onTap: compact
+                    ? () => _settings(anchor)
+                    : () => _action('settings'),
+              ),
             ),
           ),
-          Builder(
-            builder: (anchor) => RwIconButton(
-              icon: LucideIcons.chevronUp,
-              extent: compact && !_short ? 40 : 34,
-              tooltip: '快捷设置',
-              onPressed: () => _settings(anchor),
+          if (!compact)
+            Builder(
+              builder: (anchor) => RwIconButton(
+                icon: LucideIcons.chevronUp,
+                extent: 34,
+                tooltip: '快捷设置',
+                onPressed: () => _settings(anchor),
+              ),
             ),
-          ),
         ],
       ),
     );

@@ -129,14 +129,15 @@ class _CaptionState extends State<DesktopCaption> {
               child: Row(
                 children: [
                   const SizedBox(width: 8),
-                  TapRegion(
-                    groupId: c.panelGroup,
-                    child: RwIconButton(
-                      icon: LucideIcons.panelLeft,
-                      tooltip: c.sidebarOpen ? '收起左侧栏' : '展开左侧栏',
-                      onPressed: c.toggleSidebar,
+                  if (!c.sidebarToolsVisible)
+                    TapRegion(
+                      groupId: c.panelGroup,
+                      child: RwIconButton(
+                        icon: LucideIcons.panelLeft,
+                        tooltip: c.sidebarOpen ? '收起左侧栏' : '展开左侧栏',
+                        onPressed: c.toggleSidebar,
+                      ),
                     ),
-                  ),
                   if (history) ...[
                     RwIconButton(
                       icon: LucideIcons.chevronLeft,
@@ -149,12 +150,13 @@ class _CaptionState extends State<DesktopCaption> {
                       onPressed: c.forward,
                     ),
                   ],
-                  RwIconButton(
-                    key: const ValueKey('caption-search'),
-                    icon: LucideIcons.search,
-                    tooltip: '搜索 · Ctrl+K',
-                    onPressed: c.search,
-                  ),
+                  if (!c.sidebarToolsVisible)
+                    RwIconButton(
+                      key: const ValueKey('caption-search'),
+                      icon: LucideIcons.search,
+                      tooltip: '搜索 · Ctrl+K',
+                      onPressed: c.search,
+                    ),
                   const SizedBox(width: 4),
                   Expanded(child: SizedBox.expand(key: _gap)),
                   if (reserve)

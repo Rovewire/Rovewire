@@ -8,6 +8,7 @@ import 'json.dart';
 enum Endpoint {
   status('/status'),
   catalog('/api/catalog'),
+  usage('/api/usage'),
   subscribe('/api/subscriptions'),
   pairing('/api/pairing'),
   connections('/api/connections'),
@@ -102,6 +103,7 @@ class ClientRequest {
   bool get isRead =>
       endpoint == Endpoint.status ||
       endpoint == Endpoint.catalog ||
+      endpoint == Endpoint.usage ||
       endpoint == Endpoint.session && _reads.contains(action);
   String get location {
     final base = switch (endpoint) {
@@ -185,6 +187,7 @@ class ControllerChannel implements WorkbenchChannel {
       );
 
   static bool allows(ClientRequest request) => switch (request.endpoint) {
+    Endpoint.usage ||
     Endpoint.connections ||
     Endpoint.workspaces ||
     Endpoint.pickWorkspace => false,

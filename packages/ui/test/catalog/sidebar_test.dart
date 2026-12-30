@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rovewire_ui/src/catalog/catalog.dart';
@@ -25,6 +26,8 @@ class Harness {
     double scale = 1,
     double width = 268,
     double height = 760,
+    List<CatalogShortcut> shortcuts = const [],
+    bool moreSelected = false,
   }) async {
     final size = compact
         ? Size(390, height == 760 ? 844 : height)
@@ -56,6 +59,8 @@ class Harness {
                   onCreate: (host, id) => created.add((host, id)),
                   onAction: (action, payload) => events.add((action, payload)),
                   desktop: desktop,
+                  shortcuts: shortcuts,
+                  moreSelected: moreSelected,
                   initialPreferences: preferences,
                 ),
               ),
@@ -77,15 +82,126 @@ Future<void> press(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
+Rect moreRect(WidgetTester tester) => tester.getRect(
+  find.ancestor(of: find.text('更多'), matching: find.byType(RwAction)),
+);
+
 void main() {
-  testWidgets('connection messages keep both footer targets fixed', (t) async {
+  testWidgets('project shortcuts share the session scroll or stay fixed', (
+    t,
+  ) async {
+    final h = Harness()..selected = null;
+    h.data = CatalogData.fromJson(
+      status,
+      catalog(rows: List.generate(90, (i) => session('row-$i'))),
+    );
+    final taps = <String>[];
+    await h.show(
+      t,
+      shortcuts: [
+        for (final placement in CatalogPlacement.values)
+          CatalogShortcut(
+            placement: placement,
+            label: placement.name,
+            icon: LucideIcons.layoutGrid,
+            onPressed: () => taps.add(placement.name),
+          ),
+      ],
+    );
+    final pinned = [find.text('新对话'), find.text('fixed')];
+    final initial = pinned.map(t.getRect).toList();
+    expect(t.getCenter(find.text('更多')).dy, greaterThan(initial.last.bottom));
+    await press(t, find.text('更多'));
+    expect(h.events.last.$1, 'more');
+    await press(t, find.text('scrolling'));
+    final scroll = t
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    scroll.jumpTo(900);
+    await t.pumpAndSettle();
+    expect(pinned.map(t.getRect), initial);
+    expect(find.text('更多').hitTestable(), findsNothing);
+    expect(find.byTooltip('添加工作区').hitTestable(), findsNothing);
+    expect(find.text('工作区管理').hitTestable(), findsNothing);
+    expect(find.text('scrolling').hitTestable(), findsNothing);
+    await press(t, find.text('fixed'));
+    expect(taps, ['scrolling', 'fixed']);
+    await press(t, find.text('最近对话'));
+    expect(find.text('新对话'), findsNothing);
+    expect(find.text('fixed'), findsNothing);
+    expect(find.text('scrolling'), findsNothing);
+    expect(find.byTooltip('添加工作区'), findsNothing);
+    expect(find.text('工作区管理'), findsNothing);
+    expect(find.byTooltip('筛选与分组'), findsNothing);
+    await press(t, find.text('更多'));
+    expect(h.events.last.$1, 'more');
+    await press(t, find.text('项目'));
+    expect(scroll.offset, closeTo(900, .5));
+  });
+
+  testWidgets(
+    'portrait keeps tabs and settings fixed while More scrolls with the list',
+    (t) async {
+      final h = Harness()..preferences = {'view': 'recent'};
+      h.data = CatalogData.fromJson(
+        status,
+        catalog(rows: List.generate(90, (i) => session('row-$i'))),
+      );
+      await h.show(t, compact: true, moreSelected: true);
+      final more = find.text('更多');
+      final search = find.byTooltip('搜索会话 (Ctrl / ⌘ K)');
+      final targets = [
+        find.text('项目'),
+        find.text('最近对话'),
+        search,
+        find.text('设置'),
+      ];
+      final centers = targets.map(t.getCenter).toList();
+      for (final center in centers.take(3)) {
+        expect(center.dy, closeTo(t.getCenter(search).dy, 1));
+      }
+      expect(centers[0].dx + centers[1].dx, closeTo(390, 1));
+      expect(centers[2].dx, greaterThan(centers[1].dx));
+      expect(t.getCenter(more).dy, greaterThan(t.getCenter(search).dy));
+      expect(
+        t.getTopLeft(find.byType(CustomScrollView)).dy,
+        lessThanOrEqualTo(56),
+      );
+      expect(
+        t
+            .widget<RwAction>(
+              find.ancestor(of: more, matching: find.byType(RwAction)),
+            )
+            .selected,
+        isTrue,
+      );
+      await press(t, more);
+      expect(h.events.last.$1, 'more');
+      await press(t, find.text('项目'));
+      expect(find.text('新对话'), findsOneWidget);
+      expect(targets.map(t.getCenter), centers);
+      final create = t.getRect(find.text('新对话'));
+      expect(t.getCenter(more).dy, greaterThan(create.bottom));
+      await t.drag(find.byType(CustomScrollView), const Offset(0, -360));
+      await t.pumpAndSettle();
+      expect(more.hitTestable(), findsNothing);
+      expect(find.text('工作区管理').hitTestable(), findsNothing);
+      expect(t.getRect(find.text('新对话')), create);
+      expect(targets.map(t.getCenter), centers);
+    },
+  );
+
+  testWidgets('connection messages keep the settings controls fixed', (
+    t,
+  ) async {
     final h = Harness();
     final settings = find.ancestor(
       of: find.text('设置'),
       matching: find.byType(RwAction),
     );
-    final quick = find.byTooltip('快捷设置');
     for (final width in [268.0, 224.0, 390.0]) {
+      final compact = width == 390;
+      final quick = find.byTooltip('快捷设置');
       Future<void> show() => h.show(
         t,
         width: width,
@@ -95,7 +211,11 @@ void main() {
       h.data = CatalogData.fromJson(status, catalog());
       await show();
       final target = t.getRect(settings);
-      final shortcut = t.getRect(quick);
+      final shortcut = compact ? null : t.getRect(quick);
+      if (compact) {
+        expect(find.byTooltip('快捷设置'), findsNothing);
+        expect(target.center.dx, 195);
+      }
       for (final (gateway, connected, message) in [
         ('ready', false, '正在重连'),
         ('starting', true, '正在连接'),
@@ -110,12 +230,23 @@ void main() {
           connected: connected,
         );
         await show();
-        expect(t.getRect(quick), shortcut);
+        if (!compact) expect(t.getRect(quick), shortcut);
         expect(t.getRect(settings), target);
         final label = t.getRect(find.text(message));
         expect(label.left, greaterThan(t.getRect(find.text('设置')).right));
         expect(label.right, lessThanOrEqualTo(target.right));
         await press(t, find.text(message));
+        if (compact) {
+          expect(
+            find.descendant(
+              of: find.byType(RwOverlaySurface),
+              matching: find.text('连接与诊断'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('深色'), findsOneWidget);
+          await press(t, find.text('全部设置'));
+        }
         expect(h.events.removeLast().$1, 'settings');
         expect(t.takeException(), isNull);
       }
@@ -200,6 +331,17 @@ void main() {
       expect(t.getSize(card).width, lessThanOrEqualTo(320));
       await t.pumpAndSettle();
       expect(
+        find.descendant(of: card, matching: find.byType(AgentBadge)),
+        findsNothing,
+      );
+      expect(find.text('刷新会话目录'), findsOneWidget);
+      await press(t, find.text('会话状态'));
+      expect(find.text('待处理'), findsOneWidget);
+      expect(find.text('工作区分组'), findsNothing);
+      await press(t, find.text('会话状态'));
+      expect(find.text('待处理'), findsNothing);
+      await press(t, find.text('Agent'));
+      expect(
         find
             .descendant(of: card, matching: find.byType(AgentBadge))
             .evaluate()
@@ -224,31 +366,41 @@ void main() {
     },
   );
 
-  testWidgets(
-    'workspace shortcut is on the view strip with an adaptive label',
-    (t) async {
-      final h = Harness();
-      for (final width in [224.0, 264.0, 390.0, 480.0]) {
-        await h.show(t, width: width, compact: width == 390);
-        final shortcut = find.byTooltip('新建工作区');
+  testWidgets('project tools stay aligned without moving the view switch', (
+    t,
+  ) async {
+    final h = Harness();
+    for (final width in [224.0, 264.0, 390.0, 480.0]) {
+      await h.show(t, width: width, compact: width == 390);
+      final shortcut = find.byTooltip('添加工作区');
+      final filter = find.byTooltip('筛选与分组');
+      expect(t.getCenter(shortcut).dy, closeTo(t.getCenter(filter).dy, 1));
+      expect(
+        t.getCenter(filter).dy,
+        closeTo(t.getCenter(find.text('工作区管理')).dy, 1),
+      );
+      expect(t.getRect(shortcut).left, t.getRect(filter).right);
+      expect(t.getRect(filter).top, greaterThan(moreRect(t).bottom));
+      final targets = [find.text('项目'), find.text('最近对话')];
+      final centers = targets.map(t.getCenter).toList();
+      for (final icon in [LucideIcons.folder, LucideIcons.plus]) {
         expect(
-          t.getCenter(shortcut).dy,
-          closeTo(t.getCenter(find.text('工作区')).dy, 1),
+          find.descendant(of: shortcut, matching: find.byIcon(icon)),
+          findsOneWidget,
         );
-        expect(
-          t.getCenter(shortcut).dy,
-          closeTo(t.getCenter(find.text('最近会话')).dy, 1),
-        );
-        expect(
-          find.text('新建工作区'),
-          width >= 390 ? findsOneWidget : findsNothing,
-        );
-        await press(t, shortcut);
-        expect(h.events.last.$1, 'newWorkspace');
-        expect(t.takeException(), isNull);
       }
-    },
-  );
+      expect(find.text('添加工作区'), findsNothing);
+      await press(t, shortcut);
+      expect(h.events.last.$1, 'newWorkspace');
+      await press(t, find.text('最近对话'));
+      expect(find.text('工作区管理'), findsNothing);
+      expect(filter, findsNothing);
+      expect(shortcut, findsNothing);
+      expect(targets.map(t.getCenter), centers);
+      await press(t, find.text('项目'));
+      expect(t.takeException(), isNull);
+    }
+  });
 
   testWidgets(
     'large catalog fades in both directions with a single lazy list',
@@ -274,7 +426,7 @@ void main() {
           )
           .opacity;
       for (final toRecent in [true, false]) {
-        await t.tap(find.text(toRecent ? '最近会话' : '工作区'));
+        await t.tap(find.text(toRecent ? '最近对话' : '项目'));
         await t.pump();
         await t.pump(const Duration(milliseconds: 55));
         final dx = t.getTopLeft(list).dx - x;
@@ -295,10 +447,10 @@ void main() {
         expect(t.element(list), same(owner));
         expect(alpha(), 1);
       }
-      await t.tap(find.text('最近会话'));
+      await t.tap(find.text('最近对话'));
       await t.pump();
       await t.pump(const Duration(milliseconds: 35));
-      await press(t, find.text('工作区'));
+      await press(t, find.text('项目'));
       expect(find.text('航线规划'), findsOneWidget);
       expect(alpha(), 1);
     },
@@ -435,7 +587,7 @@ void main() {
     h.preferences = {'view': 'recent', 'grouping': 'workspace-agent'};
     await h.show(tester);
     expect(find.text('本机 / 航线规划'), findsNWidgets(3));
-    await press(tester, find.text('工作区'));
+    await press(tester, find.text('项目'));
     expect(find.text('Codex'), findsOneWidget);
   });
 
@@ -444,11 +596,11 @@ void main() {
   ) async {
     final h = Harness();
     await h.show(tester);
-    await press(tester, find.text('最近会话'));
+    await press(tester, find.text('最近对话'));
     h.preferences = {'view': 'workspace', 'grouping': 'workspace-agent'};
     await h.show(tester);
     expect(find.text('本机 / 航线规划'), findsNWidgets(3));
-    await press(tester, find.text('工作区'));
+    await press(tester, find.text('项目'));
     expect(find.text('Codex'), findsNothing);
   });
   testWidgets(
@@ -537,8 +689,14 @@ void main() {
       expect(find.text('加载更多 Pi 会话').hitTestable(), findsOneWidget);
       h.data = CatalogData.fromJson(status, catalog(rows: rows));
       await h.show(tester);
-      expect(tester.getCenter(find.text('项目 61')).dy, closeTo(138, 1));
-      expect(tester.getCenter(find.text('项目 62')).dy, closeTo(174, 1));
+      expect(
+        tester.getCenter(find.text('项目 61')).dy,
+        closeTo(tester.getTopLeft(find.byType(CustomScrollView)).dy + 0, 1),
+      );
+      expect(
+        tester.getCenter(find.text('项目 62')).dy,
+        closeTo(tester.getTopLeft(find.byType(CustomScrollView)).dy + 36, 1),
+      );
     },
   );
 
@@ -712,10 +870,16 @@ void main() {
       final controller = tester
           .widget<CustomScrollView>(find.byType(CustomScrollView))
           .controller!;
-      controller.jumpTo(36 * 1101 + 4);
+      final prefix =
+          tester.getBottomLeft(find.byTooltip('筛选与分组')).dy -
+          moreRect(tester).top;
+      controller.jumpTo(prefix + 36 * 1101 + 4);
       await tester.pumpAndSettle();
       final before = tester.getTopLeft(find.text('会话 1100'));
-      expect(tester.getCenter(find.text('会话 1100')).dy, closeTo(152, 1));
+      expect(
+        tester.getCenter(find.text('会话 1100')).dy,
+        closeTo(tester.getTopLeft(find.byType(CustomScrollView)).dy + 14, 1),
+      );
       h.data = CatalogData.fromJson(
         status,
         catalog(rows: [session('urgent', pending: 2), ...rows]),
@@ -725,9 +889,9 @@ void main() {
         (tester.getTopLeft(find.text('会话 1100')) - before).distance,
         lessThan(.01),
       );
-      await press(tester, find.text('最近会话'));
+      await press(tester, find.text('最近对话'));
       expect(find.text('会话 0'), findsOneWidget);
-      await press(tester, find.text('工作区'));
+      await press(tester, find.text('项目'));
       expect(
         (tester.getTopLeft(find.text('会话 1100')) - before).distance,
         lessThan(.01),
@@ -774,7 +938,7 @@ void main() {
       h.data = CatalogData.fromJson(status, catalog(rows: [], directories: []));
       await h.show(tester, compact: true);
       expect(find.text('选择工作目录后，会话会显示在这里。'), findsOneWidget);
-      await press(tester, find.text('新建会话'));
+      await press(tester, find.text('新对话'));
       await press(tester, find.text('添加工作区'));
       expect(h.events.last.$1, 'addWorkspace');
       h.data = CatalogData.fromJson(status, catalog(), connected: false);
@@ -796,8 +960,16 @@ void main() {
       final h = Harness();
       await h.show(tester);
       expect(tester.getSize(find.byType(CatalogSidebar)), const Size(268, 760));
-      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(156, 1));
-      expect(tester.getCenter(find.text('恢复上次阅读的位置')).dy, closeTo(264, 1));
+      final more = moreRect(tester);
+      expect(more.top, tester.getTopLeft(find.byType(CustomScrollView)).dy);
+      expect(more.height, 36);
+      final start = tester.getRect(find.byTooltip('筛选与分组')).bottom;
+      expect(start - more.bottom, 42);
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(start + 18, 1));
+      expect(
+        tester.getCenter(find.text('恢复上次阅读的位置')).dy,
+        closeTo(start + 126, 1),
+      );
       expect(tester.getTopLeft(find.text('恢复上次阅读的位置')).dx, 55);
       expect(tester.getSize(find.byType(AgentBadge).first).width, 16);
       await press(tester, find.text('航线规划'));
@@ -805,7 +977,7 @@ void main() {
       expect(find.bySemanticsLabel(RegExp('待处理')), findsWidgets);
       expect(h.events.last.$1, 'sidebarPreferences');
       expect(h.events.last.$2.toString(), isNot(contains('航线规划')));
-      await press(tester, find.text('最近会话'));
+      await press(tester, find.text('最近对话'));
       expect(tester.getSize(find.byType(AgentBadge).first).width, 34);
       expect(find.text('本机 / 航线规划'), findsNWidgets(3));
       expect(
@@ -814,13 +986,33 @@ void main() {
       );
       await press(tester, find.text('阅读地图'));
       expect(h.selections.single['boundKey'], 'maps');
-      await press(tester, find.text('工作区'));
+      await press(tester, find.text('项目'));
       expect(find.text('检查本地航线文件'), findsNothing);
       h.selected = 'approval';
       await h.show(tester);
       expect(find.text('检查本地航线文件'), findsOneWidget);
     },
   );
+
+  testWidgets('recent chats ignore and preserve hidden project filters', (
+    t,
+  ) async {
+    final h = Harness();
+    await h.show(t);
+    await press(t, find.byTooltip('筛选与分组'));
+    await press(t, find.text('会话状态'));
+    await press(t, find.text('待处理'));
+    expect(find.text('待处理 1'), findsOneWidget);
+    expect(find.text('阅读地图'), findsNothing);
+    await press(t, find.text('最近对话'));
+    expect(find.text('工作区管理'), findsNothing);
+    expect(find.byTooltip('筛选与分组'), findsNothing);
+    expect(find.text('待处理 1'), findsNothing);
+    expect(find.text('阅读地图'), findsOneWidget);
+    await press(t, find.text('项目'));
+    expect(find.text('待处理 1'), findsOneWidget);
+    expect(find.text('阅读地图'), findsNothing);
+  });
 
   testWidgets(
     'keyboard search ignores status filter and keeps it on selection',
@@ -829,6 +1021,8 @@ void main() {
       await h.show(tester);
       expect(find.byTooltip('待处理 1'), findsNothing);
       await press(tester, find.byTooltip('筛选与分组'));
+      expect(find.text('待处理'), findsNothing);
+      await press(tester, find.text('会话状态'));
       await press(tester, find.text('待处理'));
       expect(find.text('恢复上次阅读的位置'), findsNothing);
       await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
@@ -852,10 +1046,10 @@ void main() {
   ) async {
     final h = Harness();
     await h.show(tester);
-    await press(tester, find.text('新建会话'));
+    await press(tester, find.text('新对话'));
     await press(tester, find.text('Codex'));
     expect(h.created, [('codex', 'routes')]);
-    await press(tester, find.text('新建会话'));
+    await press(tester, find.text('新对话'));
     await press(tester, find.text('航线规划').last);
     await tester.enterText(find.byType(TextField), '离线');
     await tester.pumpAndSettle();
@@ -865,6 +1059,7 @@ void main() {
     await press(tester, find.text('Pi'));
     expect(h.created.last, ('pi', 'maps'));
     await press(tester, find.byTooltip('筛选与分组'));
+    await press(tester, find.text('工作区分组'));
     await press(tester, find.text('工作区 → Agent → 会话'));
     expect(h.events.last.$2['grouping'], 'workspace-agent');
     await press(tester, find.byTooltip('快捷设置'));
@@ -880,27 +1075,48 @@ void main() {
   });
 
   testWidgets(
-    'desktop shares the Web brand and filter without duplicating title-bar actions',
+    'desktop and Web group project tools and disclose options on hover',
     (tester) async {
       final h = Harness();
       final logo = find.byType(RovewireMark);
       final name = find.text('Rovewire');
       final filter = find.byTooltip('筛选与分组');
-      // Leave enough width for the synthetic test font and both Web actions.
+      // Leave enough width for the synthetic test font.
       await h.show(tester, width: 320);
       final brandRect = tester.getRect(logo);
       final nameRect = tester.getRect(name);
       await h.show(tester, desktop: true, width: 320);
       expect(tester.getRect(logo), brandRect);
       expect(tester.getRect(name), nameRect);
-      expect(tester.getCenter(filter).dy, closeTo(brandRect.center.dy, .01));
       expect(
-        tester.getTopLeft(find.text('新建会话')).dy,
+        tester.getCenter(filter).dy,
+        closeTo(tester.getCenter(find.text('工作区管理')).dy, 1),
+      );
+      expect(
+        tester.getTopLeft(find.text('新对话')).dy,
         greaterThan(brandRect.bottom),
       );
-      expect(find.byTooltip('搜索会话 (Ctrl / ⌘ K)'), findsNothing);
-      expect(find.byTooltip('收起侧栏'), findsNothing);
+      for (final label in ['搜索会话 (Ctrl / ⌘ K)', '收起侧栏']) {
+        expect(
+          tester.getCenter(find.byTooltip(label)).dy,
+          closeTo(brandRect.center.dy, .01),
+        );
+      }
       await press(tester, find.byTooltip('筛选与分组'));
+      expect(find.text('全部 Agent'), findsNothing);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.text('会话状态')));
+      await tester.pumpAndSettle();
+      expect(find.text('待处理'), findsOneWidget);
+      await mouse.moveTo(tester.getCenter(find.text('Agent')));
+      await tester.pumpAndSettle();
+      expect(find.text('待处理'), findsNothing);
+      expect(
+        tester.getRect(find.text('全部 Agent')).left,
+        greaterThan(tester.getRect(find.text('Agent')).right),
+      );
       await press(tester, find.text('Codex'));
       expect(find.text('检查本地航线文件'), findsNothing);
       expect(find.text('恢复上次阅读的位置'), findsOneWidget);
@@ -941,8 +1157,16 @@ void main() {
     (tester) async {
       final h = Harness();
       await h.show(tester, compact: true, dark: true);
-      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(170.5, 1));
-      expect(tester.getCenter(find.text('检查本地航线文件')).dy, closeTo(213.5, 1));
+      final more = moreRect(tester);
+      expect(more.top, tester.getTopLeft(find.byType(CustomScrollView)).dy);
+      expect(more.height, 44);
+      final start = tester.getRect(find.byTooltip('筛选与分组')).bottom;
+      expect(start - more.bottom, 48);
+      expect(tester.getCenter(find.text('航线规划')).dy, closeTo(start + 21.5, 1));
+      expect(
+        tester.getCenter(find.text('检查本地航线文件')).dy,
+        closeTo(start + 64.5, 1),
+      );
       expect(tester.getTopLeft(find.text('检查本地航线文件')).dx, 60);
       expect(find.byTooltip('收起侧栏'), findsNothing);
       h.data = CatalogData.fromJson(
@@ -963,7 +1187,7 @@ void main() {
         tester.widget<AgentBadge>(find.byType(AgentBadge)).label,
         '自定义安装 2',
       );
-      await press(tester, find.text('最近会话'));
+      await press(tester, find.text('最近对话'));
       await press(tester, find.byTooltip('搜索会话 (Ctrl / ⌘ K)'));
       await tester.enterText(find.byType(TextField), '自定义');
       await tester.pumpAndSettle();

@@ -74,6 +74,7 @@ void main() {
         ClientRequest(Endpoint.catalog, query: {'host': 'pi'}),
         ClientRequest(Endpoint.catalog, query: {'device': 'local'}),
         ClientRequest(Endpoint.pickWorkspace, key: 'pi'),
+        ClientRequest(Endpoint.usage),
         ClientRequest(Endpoint.readResource, body: {'op': 'job.list'}),
       ]) {
         await expectLater(channel.request(r), unsupported);
@@ -126,7 +127,7 @@ void main() {
       expect(runtime.catalog.value.agents, isEmpty);
       expect(runtime.catalog.value.canAdd, isFalse);
       expect(runtime.catalog.value.canImport, isFalse);
-      expect(find.text('新建工作区'), findsNothing);
+      expect(find.byTooltip('添加工作区'), findsNothing);
       await t.tap(find.text('配对与连接').first);
       await t.pumpAndSettle();
       expect(find.text('连接其他电脑'), findsOneWidget);
