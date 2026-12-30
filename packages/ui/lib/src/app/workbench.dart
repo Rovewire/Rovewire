@@ -225,7 +225,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
             autofocus: true,
             child: Scaffold(
               backgroundColor: t.l0,
-              body: SafeArea(
+              body: _canvas(
                 child: Column(
                   children: [
                     if (widget.desktopBar != null)
@@ -446,6 +446,15 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         ),
       );
     },
+  );
+
+  // Scaffold animates its default foreground even when the app theme
+  // changes immediately. Use the same frame as the canvas and sidebar.
+  Widget _canvas({required Widget child}) => SafeArea(
+    child: DefaultTextStyle(
+      style: Theme.of(context).textTheme.bodyMedium!,
+      child: child,
+    ),
   );
 
   Widget _content(bool sidebar, double panelSpace) {

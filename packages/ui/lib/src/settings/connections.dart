@@ -173,6 +173,7 @@ class AgentOnboarding extends StatelessWidget {
             padding: const EdgeInsets.all(16),
             child: Center(
               child: Material(
+                animationDuration: Duration.zero,
                 color: t.l3,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),

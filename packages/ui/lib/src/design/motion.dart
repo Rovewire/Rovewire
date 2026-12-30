@@ -10,7 +10,7 @@ bool _reduceMotion(BuildContext context) {
 Future<T?> showRwOverlay<T>({
   required BuildContext context,
   required String barrierLabel,
-  required Color barrierColor,
+  required Color Function(RwTokens) barrierColor,
   required RoutePageBuilder pageBuilder,
   bool menu = false,
   bool rootNavigator = true,
@@ -21,7 +21,7 @@ Future<T?> showRwOverlay<T>({
     _OverlayRoute<T>(
       menu: menu,
       barrierLabel: barrierLabel,
-      barrierColor: barrierColor,
+      barrierColorFor: barrierColor,
       transitionDuration: still ? Duration.zero : (menu ? t.fast : t.panel),
       reverseTransitionDuration: still
           ? Duration.zero
@@ -60,13 +60,19 @@ class _OverlayRoute<T> extends RawDialogRoute<T> {
   _OverlayRoute({
     required this.menu,
     required super.barrierLabel,
-    required super.barrierColor,
+    required this.barrierColorFor,
     required super.transitionDuration,
     required this.reverseTransitionDuration,
     required super.pageBuilder,
   });
 
   final bool menu;
+  final Color Function(RwTokens) barrierColorFor;
+
+  // Navigator invalidates the barrier when its inherited theme changes.
+  @override
+  Color get barrierColor => barrierColorFor(navigator!.context.rw);
+
   bool _wasReduced = false;
 
   @override

@@ -209,5 +209,6 @@ Future<void> runDesktop(WindowControls controls) async {
     storage: DesktopProfile(Directory.current),
     platform: host.platform(),
   );
+  await runtime.preferencesReady;
   runApp(DesktopApp(window: host, runtime: runtime, controls: controls));
 }

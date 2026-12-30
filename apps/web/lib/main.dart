@@ -5,7 +5,7 @@ import 'package:rovewire_ui/rovewire_ui.dart';
 import 'browser_channel.dart';
 import 'platform.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   prepareRovewire();
   preserveEditorFocus();
@@ -17,13 +17,11 @@ void main() {
       'Noto Color Emoji',
     ], await rootBundle.loadString('fonts/NotoEmoji_LICENSE.txt'));
   });
-  runApp(
-    RovewireApp(
-      runtime: WorkbenchRuntime(
-        channel: BrowserChannel(),
-        storage: BrowserStorage(),
-        platform: browserPlatform(),
-      ),
-    ),
+  final runtime = WorkbenchRuntime(
+    channel: BrowserChannel(),
+    storage: BrowserStorage(),
+    platform: browserPlatform(),
   );
+  await runtime.preferencesReady;
+  runApp(RovewireApp(runtime: runtime));
 }

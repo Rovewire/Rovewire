@@ -722,6 +722,7 @@ class _DiagnosticsDrawerState extends State<DiagnosticsDrawer> {
           return KeyEventResult.ignored;
         },
         child: Material(
+          animationDuration: Duration.zero,
           color: t.l0,
           child: DefaultTextStyle(
             style: settingsText(context),

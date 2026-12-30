@@ -166,6 +166,7 @@ class _RwActionState extends State<RwAction> with TickerProviderStateMixin {
       );
     }
     final surface = Material(
+      animationDuration: Duration.zero,
       type: MaterialType.transparency,
       child: InkWell(
         onTap: widget.onPressed,

@@ -696,6 +696,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
           return KeyEventResult.ignored;
         },
         child: Material(
+          animationDuration: Duration.zero,
           color: t.l0,
           child: DefaultTextStyle(
             style: settingsText(context),

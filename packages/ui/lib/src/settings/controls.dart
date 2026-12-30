@@ -437,55 +437,57 @@ class SettingsPrompt {
     WidgetBuilder content,
   ) async {
     if (open) return null;
-    final t = context.rw;
     final navigator = Navigator.of(context);
     final route = SettingsPopupRoute<T>(
       owner: context,
-      pageBuilder: (context, _, _) => RwTheme(
-        tokens: t,
-        child: SafeArea(
-          child: Padding(
-            padding:
-                MediaQuery.viewInsetsOf(context) + const EdgeInsets.all(14),
-            child: Center(
-              child: Material(
-                color: t.l3,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: t.border2),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: RwScrollView(
-                    padding: const EdgeInsets.all(22),
-                    child: DefaultTextStyle(
-                      style: settingsText(context),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Semantics(
-                            header: true,
-                            child: Text(
-                              title,
-                              style: TextStyle(
-                                fontSize: t.bodySize + 1,
-                                fontWeight: FontWeight.w600,
+      pageBuilder: (_, _, _) => Builder(
+        builder: (context) {
+          final t = context.rw;
+          return SafeArea(
+            child: Padding(
+              padding:
+                  MediaQuery.viewInsetsOf(context) + const EdgeInsets.all(14),
+              child: Center(
+                child: Material(
+                  animationDuration: Duration.zero,
+                  color: t.l3,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: t.border2),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: RwScrollView(
+                      padding: const EdgeInsets.all(22),
+                      child: DefaultTextStyle(
+                        style: settingsText(context),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Semantics(
+                              header: true,
+                              child: Text(
+                                title,
+                                style: TextStyle(
+                                  fontSize: t.bodySize + 1,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          Builder(builder: content),
-                        ],
+                            const SizedBox(height: 10),
+                            Builder(builder: content),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
     _route = route;

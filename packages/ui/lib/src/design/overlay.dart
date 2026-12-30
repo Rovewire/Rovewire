@@ -9,11 +9,10 @@ Future<T?> showSheet<T>(
   required WidgetBuilder builder,
   double width = 440,
 }) {
-  final t = context.rw;
   return showRwOverlay<T>(
     context: context,
     barrierLabel: '关闭$title',
-    barrierColor: Colors.black.withValues(alpha: t.dark ? .54 : .24),
+    barrierColor: (t) => Colors.black.withValues(alpha: t.dark ? .54 : .24),
     pageBuilder: (ctx, progress, _) => SafeArea(
       child: Padding(
         padding: EdgeInsets.fromLTRB(
@@ -44,6 +43,7 @@ Future<T?> showSheet<T>(
                       ],
                     ),
                     child: Material(
+                      animationDuration: Duration.zero,
                       type: MaterialType.transparency,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -181,14 +181,14 @@ class AnchorMenu extends StatelessWidget {
     final overlay = Navigator.of(context, rootNavigator: true).overlay!;
     final frame = overlay.context.findRenderObject()! as RenderBox;
     final rect = box.localToGlobal(Offset.zero, ancestor: frame) & box.size;
-    final t = context.rw;
     final select = await showRwOverlay<int>(
       context: context,
-      barrierColor: Colors.transparent,
+      barrierColor: (_) => Colors.transparent,
       barrierLabel: '关闭$label',
       menu: true,
       pageBuilder: (ctx, progress, _) => LayoutBuilder(
         builder: (ctx, max) {
+          final t = ctx.rw;
           final w = math.min(width, math.max(1.0, max.maxWidth - 16));
           final left = (alignRight ? rect.right - w : rect.left)
               .clamp(8.0, math.max(8.0, max.maxWidth - w - 8))
@@ -230,6 +230,7 @@ class AnchorMenu extends StatelessWidget {
                         ],
                       ),
                       child: Material(
+                        animationDuration: Duration.zero,
                         type: MaterialType.transparency,
                         child: FocusTraversalGroup(
                           child: RwScrollArea(

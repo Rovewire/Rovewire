@@ -32,8 +32,9 @@ class _CaptionState extends State<DesktopCaption> {
 
   // Measure the transformed rectangle: OS scale belongs to the window,
   // application zoom belongs to the widget tree and must be applied once.
-  void _measure(WindowSnapshot state, bool candidate, bool dark) {
-    final background = context.rw.l1.toARGB32() & 0xffffff;
+  void _measure(WindowSnapshot state, bool candidate, RwTokens theme) {
+    final dark = theme.dark;
+    final background = theme.l1.toARGB32() & 0xffffff;
     final rev = ++_revision;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || rev != _revision || state.phase == 'stopping') return;
@@ -119,12 +120,10 @@ class _CaptionState extends State<DesktopCaption> {
             math.max(40.0, unit + 18),
             overlay ? safe.height / zoom : 0.0,
           );
-          _measure(state, overlay, t.dark);
-          return DecoratedBox(
-            decoration: BoxDecoration(
-              color: t.l1,
-              border: Border(bottom: BorderSide(color: t.border)),
-            ),
+          _measure(state, overlay, t);
+          return ColoredBox(
+            key: const ValueKey('caption-background'),
+            color: t.l1,
             child: SizedBox(
               height: height,
               child: Row(

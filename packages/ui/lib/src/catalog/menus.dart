@@ -13,7 +13,6 @@ Future<void> _overlay(
   bool above = false,
   bool search = false,
 }) {
-  final t = context.rw;
   final navigator = Navigator.of(context);
   final themes = InheritedTheme.capture(from: context, to: navigator.context);
   return showRwOverlay<void>(
@@ -21,7 +20,7 @@ Future<void> _overlay(
     rootNavigator: false,
     menu: anchor != null,
     barrierLabel: '关闭$label',
-    barrierColor: anchor != null
+    barrierColor: (t) => anchor != null
         ? Colors.transparent
         : t.dark
         ? const Color(0x7007090d)
@@ -57,6 +56,7 @@ Future<void> _overlay(
               ),
               clipBehavior: Clip.antiAlias,
               child: Material(
+                animationDuration: Duration.zero,
                 type: MaterialType.transparency,
                 child: DefaultTextStyle(
                   style: TextStyle(

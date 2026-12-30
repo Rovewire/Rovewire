@@ -120,6 +120,7 @@ class _ChoiceMenuState extends State<ChoiceMenu>
                   child: SettingsTransition(
                     progress: _progress,
                     child: Material(
+                      animationDuration: Duration.zero,
                       color: t.l3,
                       clipBehavior: Clip.antiAlias,
                       shape: RoundedRectangleBorder(

@@ -40,6 +40,9 @@ class WorkbenchRuntime {
   final LocalRecords records;
   final DirectoryController directory;
   late final ClientPreferences preferences;
+  // Hosts restore local appearance before showing their first frame. Connecting
+  // to the service remains independent of that first paint.
+  late final Future<void> preferencesReady = preferences.load();
   late final SessionController sessions;
   late final Transfers files;
   late final BackgroundTasks tasks;
@@ -114,7 +117,7 @@ class WorkbenchRuntime {
   Future<void> start() async {
     if (_started || _closed) return;
     _started = true;
-    await preferences.load();
+    await preferencesReady;
     if (!_closed) await directory.connect();
   }
 
