@@ -31,7 +31,7 @@ function Test-NewerVersion([string]$Candidate, [string]$Previous) {
 
 # Never run the release build. A QA installer embeds its own paths, product
 # name, uninstall key and application mutex at compile time.
-if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use x64 PowerShell on Windows' }
+if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell on Windows' }
 $Zip = (Resolve-Path -LiteralPath $Zip).ProviderPath
 $LegacyZip = (Resolve-Path -LiteralPath $LegacyZip).ProviderPath
 if ($PreviousZips.Count) {

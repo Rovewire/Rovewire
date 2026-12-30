@@ -28,7 +28,7 @@ fn manifest(scope: Scope<'_>, root: &Path, name: &str) -> Option<Value> {
     if meta["name"] != name || !version(meta["version"].as_str()?) {
         return None;
     }
-    for (field, expected) in [("os", "win32"), ("cpu", "x64")] {
+    for (field, expected) in [("os", "win32"), ("cpu", crate::WINDOWS_ARCH)] {
         if let Some(values) = meta.get(field)
             && !values.as_array()?.iter().any(|v| v == expected)
         {
@@ -89,7 +89,7 @@ fn platform_binary<'a>(
     #[cfg(target_arch = "x86_64")]
     let prefer_baseline = !std::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
-    let prefer_baseline = true;
+    let prefer_baseline = false;
     if prefer_baseline {
         packages.reverse();
     }

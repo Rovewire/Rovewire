@@ -40,8 +40,9 @@ function installerManifest(version) {
   const sha256 = 'cd'.repeat(32);
   return {
     repository, release_version: version, adapter_version: version,
-    packages: [{ name, kind: 'desktop-installer', version, release_tag: 'v' + version, url, sha256,
-      bundled_adapters: Object.fromEntries(AGENT_IDS.map(id => [id, version])) }],
+    packages: ['amd64','arm64'].map(arch => ({ name: name.replace('amd64', arch), arch, os:'windows',
+      kind: 'desktop-installer', version, release_tag: 'v' + version, url: url.replace('amd64', arch), sha256,
+      bundled_adapters: Object.fromEntries(AGENT_IDS.map(id => [id, version])) })),
   };
 }
 
@@ -73,7 +74,7 @@ test('Windows notes identify the unsigned installer and use the official release
       ]) assert.ok(section.includes(instruction), instruction);
     }
     manifest.repository = 'example/mirror';
-    manifest.packages[0].url = manifest.packages[0].url.replace('Rovewire/Rovewire', manifest.repository);
+    for (const entry of manifest.packages) entry.url = entry.url.replace('Rovewire/Rovewire', manifest.repository);
     assert.throws(() => buildReleaseNotes({ manifest, commits: [] }), /official/);
   }
 });
@@ -96,7 +97,7 @@ test('CLI writes a bilingual body with the same installer, SHA-256, upgrade and 
   assert.ok(notes.includes('SHA-256 `' + sha256 + '`'));
   assert.match(notes, /## English[\s\S]*## 简体中文[\s\S]*离线接入/);
   for (const section of notes.split('\n\n## 简体中文\n\n')) {
-    for (const item of [url, name, sha256, 'Windows x64', 'Rovewire.exe', 'index.json',
+    for (const item of [url, name, sha256, 'Windows x64', 'Windows ARM64', 'Rovewire.exe', 'index.json', 'index-arm64.json',
       'Rovewire-Adapter/releases/tag/v' + version]) assert.ok(section.includes(item), item);
   }
   assert.ok(notes.includes('`aaaaaaa`') && notes.includes('/pull/12'));

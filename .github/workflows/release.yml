@@ -7,8 +7,12 @@ on:
         description: 'Full six-part version shared by the desktop release and its paired Adapter assets (e.g. 0.0.1.26.1224.1). Leave empty to use the version pinned in rules/catalog.json and adapter-assets.lock.json.'
         type: string
         default: ''
+      adapter_test_run:
+        description: 'Optional Adapter workflow run ID for isolated dry runs only. Also specify adapter_version.'
+        type: string
+        default: ''
       dry_run:
-        description: 'Build, verify, and upload the single Windows installer as a workflow artifact without creating a GitHub Release.'
+        description: 'Build, verify, and upload both Windows installers as workflow artifacts without creating a GitHub Release.'
         type: boolean
         default: true
 
@@ -22,11 +26,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-2022
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, arch: x64, label: amd64, rust: x86_64 }
+          - { runner: windows-11-arm, arch: arm64, label: arm64, rust: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.release_version }}
+      dry: ${{ steps.version.outputs.dry_run }}
     timeout-minutes: 120
-    environment: release
     env:
+      ARCH: ${{ matrix.arch }}
+      LABEL: ${{ matrix.label }}
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - name: Checkout repository
@@ -38,19 +55,21 @@ jobs:
         id: node_pin
         shell: pwsh
         run: |
-          $version = (Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json).version
+          $version = (Get-Content scripts/distribution/node-windows-${{ matrix.arch }}.json -Raw | ConvertFrom-Json).version
           if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected an exact Node version' }
           "version=$version" >> $env:GITHUB_OUTPUT
       - name: Set up the paired Node.js version
         uses: actions/setup-node@v7
         with:
           node-version: ${{ steps.node_pin.outputs.version }}
+          architecture: ${{ matrix.arch }}
 
       - name: Set up Rust stable MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.rust }}-pc-windows-msvc
+          toolchain: stable-${{ matrix.rust }}-pc-windows-msvc
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -97,26 +116,13 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_ADAPTER_VERSION: ${{ inputs.adapter_version }}
+          DRY_RUN: ${{ steps.version.outputs.dry_run }}
+          TEST_RUN: ${{ inputs.adapter_test_run }}
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $lock = Get-Content apps/desktop/shared/adapter-assets.lock.json -Raw | ConvertFrom-Json
-          $paired = if ($env:INPUT_ADAPTER_VERSION) { $env:INPUT_ADAPTER_VERSION } else { (Get-Content apps/desktop/shared/launcher/rules/catalog.json -Raw | ConvertFrom-Json).catalog_version }
-          if ($paired -ne $env:RELEASE_VERSION) { throw "Paired Adapter version $paired must equal computed release_version $($env:RELEASE_VERSION). Publish the matching Adapter release and update the pairing files first." }
-          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired
-          if ($LASTEXITCODE) { throw 'Local adapter pairing verification failed' }
-          $dl = Join-Path $env:RUNNER_TEMP ('adapter-download-' + [guid]::NewGuid())
-          New-Item -ItemType Directory -Path $dl | Out-Null
-          gh release download $lock.tag --repo Rovewire/Rovewire-Adapter --pattern catalog.json --pattern $lock.asset --pattern index.json --pattern "*-windows-x64-v$paired.zip" --dir $dl
-          if ($LASTEXITCODE) { throw 'Adapter release asset download failed' }
-          $integrationPath = Join-Path $dl $lock.asset
-          node scripts/distribution/verify-adapter-pairing.mjs --adapter-version $paired --integration $integrationPath --catalog (Join-Path $dl 'catalog.json') --adapters-dir $dl
-          if ($LASTEXITCODE) { throw 'Downloaded Adapter assets do not match repository pairing' }
-          $integrationZip = (Resolve-Path $integrationPath).ProviderPath
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "paired_adapter_version=$paired"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "integration_zip=$integrationZip"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "adapters_dir=$dl"
+          if ((node -p 'process.arch') -cne $env:ARCH -or $env:RUNNER_ARCH -ine $env:ARCH) { throw 'Native Windows Node required' }
+          if ((rustc -vV) -notcontains 'host: ${{ matrix.rust }}-pc-windows-msvc') { throw 'Native Rust required' }
+          ./scripts/distribution/prepare-release-inputs.ps1 -Arch $env:ARCH -Version $env:RELEASE_VERSION -TestRun $env:TEST_RUN
 
       - name: Check Rust formatting
         shell: pwsh
@@ -178,7 +184,7 @@ jobs:
         shell: pwsh
         run: |
           $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
-          $flutter = Get-Content scripts/distribution/flutter-windows-x64.json -Raw | ConvertFrom-Json
+          $flutter = Get-Content scripts/distribution/flutter-windows-${{ matrix.arch }}.json -Raw | ConvertFrom-Json
           git clone --depth 1 --branch $flutter.version https://github.com/flutter/flutter.git $sdk
           if ($LASTEXITCODE -or (git -C $sdk rev-parse HEAD) -cne $flutter.revision) {
             throw 'Unexpected Flutter SDK revision'
@@ -219,18 +225,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
+          $pin = Get-Content scripts/distribution/node-windows-${{ matrix.arch }}.json -Raw | ConvertFrom-Json
           $nodeDir = Join-Path $env:RUNNER_TEMP ('node-dist-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $nodeDir | Out-Null
           $nodeExe = Join-Path $nodeDir 'node.exe'
           try {
-            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/win-x64/node.exe" -OutFile $nodeExe
+            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/win-${{ matrix.arch }}/node.exe" -OutFile $nodeExe
           } catch {
-            $zipPath = Join-Path $nodeDir 'node-win-x64.zip'
-            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/node-v$($pin.version)-win-x64.zip" -OutFile $zipPath
+            $zipPath = Join-Path $nodeDir 'node-win-${{ matrix.arch }}.zip'
+            Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($pin.version)/node-v$($pin.version)-win-${{ matrix.arch }}.zip" -OutFile $zipPath
             $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
             try {
-              $entryName = "node-v$($pin.version)-win-x64/node.exe"
+              $entryName = "node-v$($pin.version)-win-${{ matrix.arch }}/node.exe"
               $entry = $archive.Entries | Where-Object { $_.FullName -eq $entryName } | Select-Object -First 1
               if (!$entry) { throw "Archive does not contain $entryName" }
               [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $nodeExe, $false)
@@ -259,12 +265,12 @@ jobs:
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
           # -AsArray wraps the scalar once; wrapping $pubPath in @() first would produce a nested array.
           $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
-          $dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Host${{ matrix.arch }}\${{ matrix.arch }}\dumpbin.exe' | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (!$dumpbin) { throw 'MSVC dumpbin.exe was not found on the runner' }
           $outDir = Join-Path $env:RUNNER_TEMP ('portable-out-' + [guid]::NewGuid())
           pwsh apps/desktop/windows/packaging/portable.ps1 -Integration $env:INTEGRATION_ZIP -NodeExe (Join-Path $env:NODE_DIR 'node.exe') -NodeLicense (Join-Path $env:NODE_DIR 'LICENSE') -OutDir $outDir -Dumpbin $dumpbin
           if ($LASTEXITCODE) { throw 'Portable packaging failed' }
-          $zipPath = Join-Path $outDir 'Rovewire-windows-x64.zip'
+          $zipPath = Join-Path $outDir 'Rovewire-windows-${{ matrix.arch }}.zip'
           if (!(Test-Path -LiteralPath $zipPath)) { throw "Expected portable archive not found: $zipPath" }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"
@@ -275,13 +281,13 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
           RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          HEAD_SHA: ${{ steps.version.outputs.commit }}
+          HEAD_SHA: ${{ steps.pairing.outputs.commit }}
           PORTABLE_ZIP: ${{ steps.package.outputs.portable_zip }}
           DUMPBIN: ${{ steps.package.outputs.dumpbin }}
           INTEGRATION_ZIP: ${{ steps.pairing.outputs.integration_zip }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $pin = Get-Content scripts/distribution/node-windows-x64.json -Raw | ConvertFrom-Json
+          $pin = Get-Content scripts/distribution/node-windows-${{ matrix.arch }}.json -Raw | ConvertFrom-Json
           if ((node -v) -ne ('v' + $pin.version)) { throw "Expected setup-node Node v$($pin.version) on PATH" }
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
           $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
@@ -308,95 +314,118 @@ jobs:
           $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
           pwsh @build -OutDir $assetsDir
           if ($LASTEXITCODE) { throw 'Windows installer build failed' }
-          & ./scripts/distribution/verify-release-install.ps1 -Installer (Join-Path $assetsDir "Rovewire-$env:RELEASE_VERSION-windows-amd64-setup.exe") -Zip $env:PORTABLE_ZIP -ReleaseVersion $env:RELEASE_VERSION
+          & ./scripts/distribution/verify-release-install.ps1 -Installer (Join-Path $assetsDir "Rovewire-$env:RELEASE_VERSION-windows-$env:LABEL-setup.exe") -Zip $env:PORTABLE_ZIP -ReleaseVersion $env:RELEASE_VERSION
           Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
 
-      - name: Verify the single installer and prepare release notes
+      - name: Upload the verified native installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.installer.outputs.assets_dir }}/Rovewire-${{ steps.version.outputs.release_version }}-windows-${{ matrix.label }}-setup.exe
+          archive: false
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-2022
+    environment: release
+    steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Set up Node for release checks
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.24.0'
+      - name: Match temporary catalogs for a paired dry run
+        if: needs.build.outputs.dry == 'true' && inputs.adapter_test_run != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ needs.build.outputs.dry }}
+          TEST_RUN: ${{ inputs.adapter_test_run }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: ./scripts/distribution/prepare-release-inputs.ps1 -Arch x64 -Version $env:RELEASE_VERSION -TestRun $env:TEST_RUN
+      - name: Collect the two raw installers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: Rovewire-*-windows-*-setup.exe
+          path: installers
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Verify both installers and prepare release notes
         id: assets
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          PAIRED_ADAPTER_VERSION: ${{ steps.pairing.outputs.paired_adapter_version }}
-          HEAD_SHA: ${{ steps.version.outputs.commit }}
-          ASSETS_DIR: ${{ steps.installer.outputs.assets_dir }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          $ErrorActionPreference = 'Stop'
           $metadataDir = Join-Path $env:RUNNER_TEMP ('release-metadata-' + [guid]::NewGuid())
-          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --assets-dir $env:ASSETS_DIR --release-version $env:RELEASE_VERSION --adapter-version $env:PAIRED_ADAPTER_VERSION --commit $env:HEAD_SHA --repository $env:GITHUB_REPOSITORY
+          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --assets-dir installers --release-version $env:RELEASE_VERSION --adapter-version $env:RELEASE_VERSION --commit $env:GITHUB_SHA --repository $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE) { throw 'Release manifest generation failed' }
           node scripts/generate-release-notes.mjs --metadata-dir $metadataDir
           if ($LASTEXITCODE) { throw 'Release notes generation failed' }
-          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --verify-dir $env:ASSETS_DIR
+          node scripts/distribution/build-release-manifest.mjs --metadata-dir $metadataDir --verify-dir installers
           if ($LASTEXITCODE) { throw 'Release installer verification failed' }
-          $entry = (Get-Content -LiteralPath (Join-Path $metadataDir 'release-manifest.json') -Raw | ConvertFrom-Json).packages[0]
-          $installerPath = Join-Path $env:ASSETS_DIR $entry.name
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "installer_path=$installerPath"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "metadata_dir=$metadataDir"
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('### ' + $entry.name + "`n`n" + 'SHA-256 `' + $entry.sha256 + '`')
-
-      - name: Upload the dry-run installer
-        if: steps.version.outputs.dry_run == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          path: ${{ steps.assets.outputs.installer_path }}
-          archive: false
-          if-no-files-found: error
+          $entries = (Get-Content "$metadataDir/release-manifest.json" -Raw | ConvertFrom-Json).packages
+          foreach ($entry in $entries) { "$($entry.name) SHA-256 ``$($entry.sha256)``" >> $env:GITHUB_STEP_SUMMARY }
+          "metadata_dir=$metadataDir" >> $env:GITHUB_OUTPUT
 
       - name: Attest the verified Windows installer
-        if: steps.version.outputs.dry_run == 'false'
+        if: needs.build.outputs.dry == 'false'
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ steps.assets.outputs.installer_path }}
+          subject-path: installers/*.exe
           create-storage-record: false
 
       - name: Create draft GitHub Release
-        if: steps.version.outputs.dry_run == 'false'
+        if: needs.build.outputs.dry == 'false'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          COMMIT: ${{ steps.version.outputs.commit }}
-          INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ github.sha }}
           METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
-          gh release create $tag --draft --target $env:COMMIT --title $env:RELEASE_VERSION --notes-file (Join-Path $env:METADATA_DIR 'release-notes.md') $env:INSTALLER_PATH
+          $paths = @(Get-ChildItem installers/*.exe | ForEach-Object FullName)
+          gh release create $tag --draft --target $env:COMMIT --title $env:RELEASE_VERSION --notes-file (Join-Path $env:METADATA_DIR 'release-notes.md') @paths
           if ($LASTEXITCODE) { throw 'Draft release creation failed' }
 
       - name: Download and verify draft installer, asset list and notes
-        if: steps.version.outputs.dry_run == 'false'
+        if: needs.build.outputs.dry == 'false'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
-          INSTALLER_PATH: ${{ steps.assets.outputs.installer_path }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           METADATA_DIR: ${{ steps.assets.outputs.metadata_dir }}
           BUNDLE_PATH: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = "v$env:RELEASE_VERSION"
           $verifyDir = Join-Path $env:RUNNER_TEMP ('draft-verify-' + [guid]::NewGuid())
-          gh release download $tag --pattern ([IO.Path]::GetFileName($env:INSTALLER_PATH)) --dir $verifyDir
+          gh release download $tag --dir $verifyDir
           if ($LASTEXITCODE) { throw 'Draft installer download failed' }
           $draft = Join-Path $env:METADATA_DIR 'draft.json'
-          gh release view $tag --json 'isDraft,tagName,assets,body' > $draft
+          gh release view $tag --json 'isDraft,tagName,assets,body,targetCommitish' > $draft
           if ($LASTEXITCODE) { throw 'Draft release lookup failed' }
           node scripts/distribution/build-release-manifest.mjs --metadata-dir $env:METADATA_DIR --verify-dir $verifyDir --draft $draft
           if ($LASTEXITCODE) { throw 'Draft release verification failed' }
-          $download = Join-Path $verifyDir ([IO.Path]::GetFileName($env:INSTALLER_PATH))
           $workflow = "$env:GITHUB_REPOSITORY/.github/workflows/release.yml"
-          gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners
-          if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }
+          foreach ($download in (Get-ChildItem "$verifyDir/*.exe" | ForEach-Object FullName)) {
+            gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners
+            if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }
+          }
 
       - name: Publish verified release
-        if: steps.version.outputs.dry_run == 'false'
+        if: needs.build.outputs.dry == 'false'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ steps.version.outputs.release_version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           gh release edit "v$env:RELEASE_VERSION" --draft=false

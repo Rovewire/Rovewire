@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { installerEntry } from './distribution/build-release-manifest.mjs';
+import { installerEntries } from './distribution/build-release-manifest.mjs';
 import { installerInstructions, verifyInstallerNotes } from './distribution/installer-notes.mjs';
 
 export const DEFAULT_REPOSITORY = 'Rovewire/Rovewire';
@@ -103,12 +103,12 @@ export async function collectCommits({
 }
 
 export function buildReleaseNotes({ manifest, commits, prevTag }) {
-  const entry = installerEntry(manifest);
+  const entries = installerEntries(manifest);
   const { repository, release_version: version } = manifest;
   const changes = summarizeChanges({ commits, repository, releaseVersion: version, prevTag });
-  const copy = installerInstructions(entry);
+  const copy = installerInstructions(entries);
   const notes = [copy.en, changes.en, copy.zh, changes.zh, changes.references].filter(Boolean).join('\n\n') + '\n';
-  verifyInstallerNotes(entry, notes);
+  verifyInstallerNotes(entries, notes);
   return notes;
 }
 

@@ -19,17 +19,17 @@ export function bundledAgentIds(adapters) {
   return [...expected];
 }
 
-export function catalogAgentIds(catalog, version, tag = 'v' + version) {
+export function catalogAgentIds(catalog, version, tag = 'v' + version, arch = 'x64') {
   const agents = bundledAgentIds(catalog?.adapters);
   for (const id of agents) {
     const artifacts = catalog.adapters[id]?.artifacts;
     if (!Array.isArray(artifacts) || artifacts.length !== 1) {
       throw new Error('Expected one Windows artifact for ' + id);
     }
-    const url = `https://github.com/Rovewire/Rovewire-Adapter/releases/download/${tag}/${id}-windows-x64-v${version}.zip`;
+    const url = `https://github.com/Rovewire/Rovewire-Adapter/releases/download/${tag}/${id}-windows-${arch}-v${version}.zip`;
     const [artifact] = artifacts;
     if (artifact?.url !== url) throw new Error('Catalog artifact URL mismatch for ' + id);
-    if (artifact.os !== 'windows' || artifact.arch !== 'x64' || artifact.runtime_env !== 'native' ||
+    if (artifact.os !== 'windows' || artifact.arch !== arch || artifact.runtime_env !== 'native' ||
         artifact.format !== 'zip' || artifact.entry !== 'launch.mjs' ||
         !Number.isSafeInteger(artifact.size_bytes) || artifact.size_bytes < 1 || artifact.size_bytes > 64 * 1024 * 1024 ||
         typeof artifact.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(artifact.sha256)) {

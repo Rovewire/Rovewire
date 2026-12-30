@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import flutter from './flutter-windows-x64.json' with { type: 'json' };
+import armFlutter from './flutter-windows-arm64.json' with { type: 'json' };
+import x64Flutter from './flutter-windows-x64.json' with { type: 'json' };
 
 const binaries = ['Rovewire.exe', 'RovewireWindow.exe'];
 
@@ -21,11 +22,12 @@ export function checkDesktopVersions(version, rows) {
 
 // The staging directory and the ZIP can agree on a stale or profile engine.
 // Compare both against the independent Windows Release pin.
-export function checkFlutterRuntime(files) {
+export function checkFlutterRuntime(files, arch = 'x64') {
+  const flutter = arch === 'arm64' ? armFlutter : x64Flutter;
   for (const name of ['app/flutter_windows.dll', 'app/data/icudtl.dat']) {
     const pin = flutter.files[name];
     assert.ok(pin && files[name], 'Missing Windows runtime input for ' + name);
-    assert.deepEqual(files[name], pin, 'Expected Flutter ' + flutter.version + ' Windows x64 Release ' + name);
+    assert.deepEqual(files[name], pin, 'Expected Flutter ' + flutter.version + ' Windows ' + arch + ' Release ' + name);
   }
 }
 

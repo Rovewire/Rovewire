@@ -12,10 +12,10 @@ Set-StrictMode -Version Latest
 # Local and self-hosted testing must use the isolated verify-installer.ps1.
 if (!$IsWindows -or ![Environment]::Is64BitProcess -or $env:GITHUB_ACTIONS -cne 'true' -or
     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $env:RUNNER_ARCH -cne 'X64' -or $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or
+    $env:RUNNER_ARCH -cnotin 'X64','ARM64' -or $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or
     $env:RUNNER_TEMP -notmatch '^[A-Za-z]:\\' -or !$env:GITHUB_WORKSPACE -or
     $PSCommandPath -ne (Join-Path $env:GITHUB_WORKSPACE 'scripts\distribution\verify-release-install.ps1')) {
-    throw 'Production installation checks require a fresh GitHub-hosted Windows x64 runner'
+    throw 'Production installation checks require a fresh GitHub-hosted Windows x64 or ARM64 runner'
 }
 . "$PSScriptRoot\installer-checks.ps1"
 
@@ -29,8 +29,9 @@ foreach ($file in $setup,$payload) {
         throw 'Expected regular release inputs in the runner temporary directory'
     }
 }
+$target = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'amd64' }
 $info = $setup.VersionInfo
-if ($setup.Name -cne "Rovewire-$ReleaseVersion-windows-amd64-setup.exe" -or
+if ($setup.Name -cne "Rovewire-$ReleaseVersion-windows-$target-setup.exe" -or
     @(Get-ChildItem -LiteralPath $setup.DirectoryName -Force).Count -ne 1 -or
     $info.ProductName.TrimEnd() -cne 'Rovewire' -or $info.ProductVersion.TrimEnd() -cne $ReleaseVersion -or
     $info.FileVersion.TrimEnd() -cne $ReleaseVersion -or $info.OriginalFilename -eq 'Rovewire.exe') {

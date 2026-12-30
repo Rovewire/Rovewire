@@ -5,13 +5,16 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readIntegrationRuntime } from '../distribution/common-runtime.mjs';
 import { AGENT_IDS, SESSION_HOST_IDS, bundledAgentIds } from '../distribution/adapter-catalog.mjs';
-import lock from '../../apps/desktop/shared/adapter-assets.lock.json' with { type: 'json' };
+import x64Lock from '../../apps/desktop/shared/adapter-assets.lock.json' with { type: 'json' };
 
+const defaultLock = process.arch === 'arm64' && process.platform === 'win32'
+  ? JSON.parse(readFileSync(new URL('../../apps/desktop/shared/launcher/rules/arm64/adapter-assets.lock.json', import.meta.url)))
+  : x64Lock;
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 // Only decode the pinned archive, whose local headers include both sizes.
 // Hash and unpack the same buffer. No external unzip or executable hooks.
-export async function unpack(zip, destination) {
+export async function unpack(zip, destination, lock = defaultLock) {
   if (Number(process.versions.node.split('.')[0]) !== lock.node_major) throw Error('Expected Node 24');
   if (statSync(zip).size !== lock.bytes) throw Error('Integration length mismatch');
   const bytes = readFileSync(zip);

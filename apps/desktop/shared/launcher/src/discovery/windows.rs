@@ -87,7 +87,7 @@ fn pe_subsystem(scope: Scope<'_>, path: &Path) -> Option<u16> {
     f.read_exact(&mut pe).ok()?;
     let word = |i: usize| u16::from_le_bytes([pe[i], pe[i + 1]]);
     if &pe[..4] != b"PE\0\0"
-        || word(4) != 0x8664
+        || word(4) != crate::WINDOWS_MACHINE
         || word(20) < 70
         || word(22) & 0x2002 != 0x0002
         || word(24) != 0x20b
@@ -201,7 +201,7 @@ fn zcode_bundle(scope: Scope<'_>, root: &Path) -> bool {
     };
     meta["entry"] == "zcode.cjs"
         && meta["runtime"] == "electron-node"
-        && meta["platform"] == "win32-x64"
+        && meta["platform"] == format!("win32-{}", crate::WINDOWS_ARCH)
         && meta["source"] == "apps/zcode-cli/packages/cli/dist/zcode.cjs"
 }
 
