@@ -165,6 +165,20 @@ export class AdapterUpdates {
   needsReceipt(id) {
     return !!this.manager.connections[id] && !this.installed.has(id) && !this.isBuiltin(id,this.current(id));
   }
+  // A user moving from an emulated desktop can still have a valid receipt
+  // for a tag that never shipped native ZIPs. Use it only to identify that
+  // transition, never to authorize the old executable or a rollback.
+  canMigrateArchitecture(id) {
+    if (!this.#bundled.has(id) || this.installed.has(id) || this.manager.live.has(id)) return false;
+    const version=this.current(id);
+    if (!version || version.split('.').length!==6 || rank(version)>rank(this.builtinVersion)) return false;
+    try {
+      const other=process.arch==='arm64'?'x64':'arm64';
+      const receipt=this.readReceipts(id).current;
+      if (!receipt || receipt.removed===true) return false;
+      return decodeIndex(receipt,this.keys,this.known,other).get(id)?.version===version;
+    } catch { return false; }
+  }
   selectedAsset(id) {
     if (!this.manager.connections[id]) return;
     if (this.needsReceipt(id)) throw failure('invalid_package');

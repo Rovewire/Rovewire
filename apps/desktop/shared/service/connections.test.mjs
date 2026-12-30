@@ -2054,8 +2054,8 @@ function packagedFixture(t) {
   const {privateKey,publicKey}=generateKeyPairSync('ed25519');
   const adapters=Object.fromEntries(Object.entries(frozen.adapters).map(([id,{artifacts:[pin]}])=>
     [id,{version:builtinVersion,size_bytes:pin.size_bytes,sha256:pin.sha256,notes:'Initial release'}]));
-  const signed=adapters=>{
-    const payload=JSON.stringify({format:'rovewire-windows-'+process.arch+'-r3-v1',adapters});
+  const signed=(adapters,arch=process.arch)=>{
+    const payload=JSON.stringify({format:'rovewire-windows-'+arch+'-r3-v1',adapters});
     return {payload,signature:sign(null,Buffer.from(payload),privateKey).toString('base64')};
   };
   const receipt=signed(adapters);
@@ -2073,6 +2073,49 @@ function packagedFixture(t) {
   };
   return Object.assign(f,{receipt,install,index,signed,downloads:0});
 }
+
+test('explicit reconnect replaces a signed foreign selection with the verified native bundle',async t=>{
+  const f=packagedFixture(t);
+  const {manager,act}=f;
+  await manager.scan();
+  const version='0.0.0.26.1224.1';
+  const other=process.arch==='arm64'?'x64':'arm64';
+  const legacy=f.signed({pi:{...f.install.asset,version,sha256:'e'.repeat(64)}},other);
+  manager.connections.pi={installation_id:'pi-1',enabled:true,adapter_version:version};
+  manager.save('update-pi',{current:legacy,previous:null});
+  await manager.recover();
+  assert.equal(f.launches.length,0);
+  assert.equal(f.downloads,0);
+  assert.deepEqual(manager.read('update-pi').current,legacy);
+  await act('connect','pi-1');
+  assert.equal(f.downloads,0);
+  assert.equal(f.launches.length,1);
+  assert.equal(manager.connections.pi.adapter_version,builtinVersion);
+  assert.deepEqual(manager.read('update-pi'),{current:f.receipt,previous:null});
+  assert.deepEqual(manager.updates.selectedAsset('pi'),f.install.asset);
+});
+
+test('migration rejects tampering, mismatched versions, downgrades and active owners',async t=>{
+  const f=packagedFixture(t);
+  const {manager}=f;
+  const other=process.arch==='arm64'?'x64':'arm64';
+  const version='0.0.0.26.1224.1';
+  const legacy=f.signed({pi:{...f.install.asset,version}},other);
+  manager.connections.pi={installation_id:'pi-1',enabled:true,adapter_version:version};
+  const eligible=current=>{
+    manager.save('update-pi',{current,previous:null});
+    return manager.updates.canMigrateArchitecture('pi');
+  };
+  assert.equal(eligible(legacy),true);
+  assert.equal(eligible({...legacy,payload:legacy.payload+' '}),false);
+  assert.equal(eligible(f.signed({pi:{...f.install.asset,version}})),false);
+  manager.live.set('pi',{});
+  assert.equal(eligible(legacy),false);
+  manager.live.clear();
+  manager.connections.pi.adapter_version=newerVersion;
+  assert.equal(eligible(legacy),false);
+  assert.equal(eligible(f.signed({pi:{...f.install.asset,version:newerVersion}},other)),false);
+});
 
 test('first connect installs the paired ZIP while a background update check is still pending',async t=>{
   const f=packagedFixture(t);

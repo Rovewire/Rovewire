@@ -49,15 +49,15 @@ checks the download digest and Authenticode publisher. End users need no
 compiler or separate runtime. The installer itself is currently unsigned.
 
 Keep the SDK version, SDK revision and engine revision in
-`flutter-windows-x64.json` together. When upgrading Flutter, check out the
+both `flutter-windows-x64.json` and `flutter-windows-arm64.json` together. When upgrading Flutter, check out the
 reviewed SDK revision, verify `bin/internal/engine.version` and precache
 Windows on a clean runner. Under `bin/cache/artifacts/engine`, compare
-`windows-x64-release/flutter_windows.dll` and `windows-x64/icudtl.dat`
+`windows-<arch>-release/flutter_windows.dll` and `windows-<arch>/icudtl.dat`
 with the clean Release build. Record both byte lengths and SHA-256 digests
 in the same change. Assembly and ZIP verification reject mismatched files,
 including a Profile engine accidentally copied into a Release directory.
 
-Use the executable and license in `node-windows-x64.json` for the paired version.
+Use the executable and license in `node-windows-<arch>.json` for the paired version.
 For the original [Windows x64 pin](https://nodejs.org/dist/v24.17.0/SHASUMS256.txt),
 supply the complete [Node 24.17.0 license](https://raw.githubusercontent.com/nodejs/node/v24.17.0/LICENSE)
 with its original line endings. No npm install or network access during
@@ -192,21 +192,20 @@ triggers on ordinary pushes and never commits changelogs back to `main`.
   `catalog_version` from
   `apps/desktop/shared/launcher/rules/catalog.json` (which must also match
   `adapter-assets.lock.json`).
-- `adapter_test_run` optionally selects a dry-run artifact from the Adapter
+- `adapter_test_run` optionally selects a successful dry run from the Adapter
   release workflow. Set `adapter_version` to that run's version. The runner
   freezes both catalogs and the ephemeral public key in a disposable local
   commit. These installers are for isolated testing only. Production runs
   reject this input and require both reviewed locks from the checked-out commit.
 - With `dry_run` enabled (the default), the workflow builds,
   verifies, generates release notes and a local manifest, and uploads
-  both installers as separate direct artifacts. It
-  creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
+  both installers as separate direct artifacts. It creates **zero GitHub Releases**, draft or public. Set `dry_run` to `false`
   only for a production release from the checked-out commit on `main`.
 
 ### Release environment and approval
 
-The job uses the GitHub Environment named `release`. To require human approval
-before any release run starts (and especially before publishing), open
+The final job uses the GitHub Environment named `release`. To require human approval
+before collecting installers and publishing, open
 **GitHub > Settings > Environments > release**, add **Required reviewers**, and
 save. Configure the reviewers before running with `dry_run=false`.
 
@@ -236,11 +235,11 @@ save. Configure the reviewers before running with `dry_run=false`.
 ### Runtime pin and trusted update key
 
 - Pairing selects a reviewed Windows runtime from `dsh-runtime.mjs` and writes
-  `node-windows-x64.json` alongside the launcher rules. The legacy DSH rule
+  `node-windows-<arch>.json` alongside the launcher rules. The legacy DSH rule
   keeps Node 24.17.0. Both reviewed override sets use Node 24.24.0. The first
   covers 0.3.0-rc.4 and 0.3.0-rc.5. The second adds 0.4.0-rc.1. Pairing rejects
   incomplete sets, unreviewed versions and changes to the declared Node range.
-  Review the [Windows x64 checksum](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
+  Review the [Windows x64 and ARM64 checksums](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
   and [license](https://raw.githubusercontent.com/nodejs/node/v24.24.0/LICENSE)
   when changing that pin. The workflow uses the selected version for setup and
   verifies the executable and license lengths and SHA-256 digests before packaging.
@@ -354,10 +353,9 @@ Follow this order strictly for the first automated release and for new
 Adapter version pairings:
 
 1. **Publish the Adapter release first.** Run the Adapter repository's release
-   workflow so the public `v<release_version>` release and its signed index.json exist and can be downloaded anonymously.
-2. **Merge pairing into `main`.** In this repository, run
-   `node scripts/distribution/update-adapter-pairing.mjs --adapter-version <release_version>`
-   on a branch, commit the updated lock and rules files, open a pairing PR,
+   workflow so both signed indexes and both sets of packages are available under `v<release_version>`.
+2. **Merge pairing into `main`.** Run the two pairing commands above
+   on a branch, commit both updated locks and rule sets, open a pairing PR,
    and merge it to `main`.
 3. **Validate with a desktop dry run.** Start **Release desktop** with
    `dry_run=true` and the matching `adapter_version` (or leave it empty to use
@@ -366,5 +364,5 @@ Adapter version pairings:
 4. **Publish the desktop release.** Start **Release desktop** again with
    `dry_run=false`. Approve the `release` environment prompt if reviewers are
    configured. The workflow creates a draft `v<release_version>` release,
-   checks its asset list, release body and downloaded installer, and only then
+   checks its asset list, release body and both downloaded installers, and only then
    makes it public.

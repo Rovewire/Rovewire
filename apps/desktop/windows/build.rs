@@ -1,5 +1,8 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
+#[cfg(target_arch = "aarch64")]
+const CATALOG: &str = "../shared/launcher/rules/arm64/catalog.json";
+#[cfg(not(target_arch = "aarch64"))]
 const CATALOG: &str = "../shared/launcher/rules/catalog.json";
 // Windows sizes of assets/brand/kit/01-Swift-vector/app-icon-dark.svg.
 const ICON: &str = "src/native/Rovewire.ico";

@@ -180,7 +180,10 @@ _Agent? _family(String key) {
     'opencode-ai' ||
     '@opencode/cli' => _Agent.opencode,
     'cursor' || 'cursor-agent' => _Agent.cursor,
-    'zcode' || 'z-code' || 'zcode-windows-x64' => _Agent.zcode,
+    'zcode' ||
+    'z-code' ||
+    'zcode-windows-x64' ||
+    'zcode-windows-arm64' => _Agent.zcode,
     _ => null,
   };
 }

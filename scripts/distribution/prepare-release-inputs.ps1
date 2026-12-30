@@ -14,9 +14,9 @@ if ($TestRun) {
         throw 'Adapter test artifacts are restricted to dry runs'
     }
     $run = gh api "repos/$repo/actions/runs/$TestRun" | ConvertFrom-Json
-    if ($LASTEXITCODE -or $run.path -cne '.github/workflows/release.yml' -or
+    if ($LASTEXITCODE -or $run.conclusion -cne 'success' -or $run.path -cne '.github/workflows/release.yml' -or
         $run.head_repository.full_name -cne $repo -or $run.event -cne 'workflow_dispatch') {
-        throw 'Expected the official Adapter workflow'
+        throw 'Expected a successful official Adapter workflow'
     }
     gh run download $TestRun -R $repo -n "release-dry-run-$Version" -D "$root/test"
     if ($LASTEXITCODE) { throw 'Adapter test release download failed' }
@@ -55,7 +55,7 @@ foreach ($key in 'commit','tag','repository','host_session_revision','r3_contrac
 }
 if ($TestRun) {
     # Keep disposable test pins on the runner. Never publish this commit.
-    git add -- apps/desktop/shared
+    git add -- apps/desktop/shared scripts/distribution/node-windows-x64.json scripts/distribution/node-windows-arm64.json
     git -c user.name=CI -c user.email=ci@localhost commit -m 'Pair isolated adapter fixtures'
     if ($LASTEXITCODE) { throw 'Failed to freeze test inputs' }
 }

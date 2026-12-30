@@ -120,7 +120,7 @@ function makeFromDir(dir, version = VERSION, overrides = {}) {
   for (const id of ids) {
     const rule = id === 'dsh'
       ? JSON.parse(readFileSync(join(repoRoot, 'apps/desktop/shared/launcher/rules/dsh.json'), 'utf8'))
-      : { schema_version: 1, agent_id: id, adapter_id: id, display_name: id };
+      : { schema_version: 1, agent_id: id, adapter_id: id, display_name: id, platforms: [{ os: 'windows', arch: 'x64' }] };
     entries.set(`discovery/${id}.json`, Buffer.from(JSON.stringify(rule) + '\n'));
   }
   overrides.edit?.(entries);

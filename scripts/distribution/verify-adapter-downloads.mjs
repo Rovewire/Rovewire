@@ -7,7 +7,8 @@ import { decodeIndex, rank, validVersion } from '../../apps/desktop/shared/servi
 import { readStoredZipEntries, requireEntry } from './adapter-archive.mjs';
 import { bundledAgentIds, catalogAgentIds, SESSION_HOST_IDS } from './adapter-catalog.mjs';
 import { checkAdapterRuntime, readIntegrationRuntime } from './common-runtime.mjs';
-import node from './node-windows-x64.json' with { type: 'json' };
+import armNode from './node-windows-arm64.json' with { type: 'json' };
+import x64Node from './node-windows-x64.json' with { type: 'json' };
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,7 +48,7 @@ function checkPackage(bytes, id, version, runtime, arch) {
   }
   const minimum = adapter.min_node_version;
   assert.ok(typeof minimum === 'string' && validVersion.test(minimum) && minimum.split('.').length === 3 &&
-    rank(minimum) <= rank(node.version), id + ' requires an incompatible Node.js runtime');
+    rank(minimum) <= rank((arch === 'arm64' ? armNode : x64Node).version), id + ' requires an incompatible Node.js runtime');
   requireEntry(files, 'launch.mjs');
   checkAdapterRuntime(files, id, runtime);
   if (SESSION_HOST_IDS.includes(id)) {

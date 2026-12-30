@@ -216,7 +216,7 @@ const _labels = {
   'remove-adapter': '移除适配器',
 };
 const _indexHint =
-    '首次离线安装非内置适配器或修复缺失的安装记录时，请将同版官方签名索引 index.json 与 ZIP 放在同一目录。';
+    '首次离线安装非内置适配器或修复安装记录时，请将 ZIP 和同版官方签名索引放在同一目录。x64 使用 index.json，ARM64 使用 index-arm64.json。';
 
 class ConnectionPane extends StatefulWidget {
   const ConnectionPane({

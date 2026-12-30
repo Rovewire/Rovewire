@@ -1,14 +1,6 @@
 use crate::{WINDOWS_ARCH, WINDOWS_MACHINE};
-const OTHER: &str = if cfg!(target_arch = "aarch64") {
-    "x64"
-} else {
-    "arm64"
-};
-const OTHER_MACHINE: u16 = if cfg!(target_arch = "aarch64") {
-    0x8664
-} else {
-    0xaa64
-};
+const OTHER: &str = if crate::WINDOWS_ARM64 { "x64" } else { "arm64" };
+const OTHER_MACHINE: u16 = if crate::WINDOWS_ARM64 { 0x8664 } else { 0xaa64 };
 
 use super::*;
 use crate::{
@@ -529,7 +521,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "opencode",
             "opencode-ai",
             "bin/opencode",
-            (if cfg!(target_arch = "aarch64") {
+            (if crate::WINDOWS_ARM64 {
                 "opencode-windows-arm64"
             } else {
                 "opencode-windows-x64"
@@ -541,7 +533,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "opencode",
             "@opencode/cli",
             "bin/opencode.exe",
-            (if cfg!(target_arch = "aarch64") {
+            (if crate::WINDOWS_ARM64 {
                 "@opencode/cli-windows-arm64"
             } else {
                 "@opencode/cli-windows-x64"
@@ -553,7 +545,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "cline",
             "cline",
             "bin/cline",
-            (if cfg!(target_arch = "aarch64") {
+            (if crate::WINDOWS_ARM64 {
                 "@cline/cli-windows-arm64"
             } else {
                 "@cline/cli-windows-x64"
@@ -565,7 +557,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "kilo",
             "@kilocode/cli",
             "bin/kilo",
-            (if cfg!(target_arch = "aarch64") {
+            (if crate::WINDOWS_ARM64 {
                 "@kilocode/cli-windows-arm64"
             } else {
                 "@kilocode/cli-windows-x64-baseline"
@@ -577,7 +569,7 @@ fn nested_and_hoisted_npm_pe_entries_need_the_declared_platform_package() {
             "copilot",
             "@github/copilot",
             "npm-loader.js",
-            (if cfg!(target_arch = "aarch64") {
+            (if crate::WINDOWS_ARM64 {
                 "@github/copilot-win32-arm64"
             } else {
                 "@github/copilot-win32-x64"
@@ -1184,11 +1176,11 @@ fn selected_installations(f: &Fixture) {
         let entry = platform.join("bin/cline.exe");
         let meta = json!({
             "name": "cline", "version": "1.2.3", "bin": {"cline": "bin/cline"},
-            "optionalDependencies": {(if cfg!(target_arch = "aarch64") { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }): "1.2.3"}
+            "optionalDependencies": {(if crate::WINDOWS_ARM64 { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }): "1.2.3"}
         });
         put(&wrapper.join("package.json"), meta.to_string());
         let mut meta = json!({
-            "name": (if cfg!(target_arch = "aarch64") { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }), "version": "1.2.3",
+            "name": (if crate::WINDOWS_ARM64 { "@cline/cli-windows-arm64" } else { "@cline/cli-windows-x64" }), "version": "1.2.3",
             "os": ["win32"], "cpu": [WINDOWS_ARCH]
         });
         put(&platform.join("package.json"), meta.to_string());

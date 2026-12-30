@@ -17,6 +17,7 @@ on:
         default: true
 
 permissions:
+  actions: read
   contents: write
   id-token: write
   attestations: write
@@ -271,6 +272,13 @@ jobs:
           NODE_DIR: ${{ steps.node.outputs.node_dir }}
         run: |
           $ErrorActionPreference = 'Stop'
+          # Package from a clean checkout of the tested commit. Flutter and
+          # integration tests may leave generated files in their own workspace.
+          git status --short
+          $source = Join-Path $env:RUNNER_TEMP 'release-source'
+          git worktree add --detach $source HEAD
+          if ($LASTEXITCODE) { throw 'Cannot check out the tested release inputs' }
+          Set-Location -LiteralPath $source
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
           # -AsArray wraps the scalar once; wrapping $pubPath in @() first would produce a nested array.
           $env:ROVEWIRE_UPDATE_PUBLIC_KEYS = ConvertTo-Json -Compress -AsArray $pubPath
@@ -296,6 +304,7 @@ jobs:
           INTEGRATION_ZIP: ${{ steps.pairing.outputs.integration_zip }}
         run: |
           $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'release-source')
           $pin = Get-Content scripts/distribution/node-windows-${{ matrix.arch }}.json -Raw | ConvertFrom-Json
           if ((node -v) -ne ('v' + $pin.version)) { throw "Expected setup-node Node v$($pin.version) on PATH" }
           $pubPath = (Resolve-Path 'apps/desktop/shared/update-public-keys/adapter-index-public.pem').ProviderPath
@@ -323,6 +332,7 @@ jobs:
           $assetsDir = Join-Path $env:RUNNER_TEMP ('release-assets-' + [guid]::NewGuid())
           pwsh @build -OutDir $assetsDir
           if ($LASTEXITCODE) { throw 'Windows installer build failed' }
+          Set-Location -LiteralPath $env:GITHUB_WORKSPACE
           & ./scripts/distribution/verify-release-install.ps1 -Installer (Join-Path $assetsDir "Rovewire-$env:RELEASE_VERSION-windows-$env:LABEL-setup.exe") -Zip $env:PORTABLE_ZIP -ReleaseVersion $env:RELEASE_VERSION
           Add-Content -Path $env:GITHUB_OUTPUT -Value "assets_dir=$assetsDir"
 

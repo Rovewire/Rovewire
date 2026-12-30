@@ -84,7 +84,7 @@ fn matches_dsh_engine(meta: &Value, engines: &Value) -> bool {
 fn expand(s: &str) -> PathBuf {
     let mut s = s.replace('~', "${USERPROFILE}").replace(
         "${target}",
-        if cfg!(target_arch = "aarch64") {
+        if crate::WINDOWS_ARM64 {
             "aarch64-pc-windows-msvc"
         } else {
             "x86_64-pc-windows-msvc"

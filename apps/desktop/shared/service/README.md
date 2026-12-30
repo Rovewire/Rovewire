@@ -174,9 +174,15 @@ and obtain a new binding after registration changes.
 Send a POST to `/api/connections` with `action` and `id`. For `connect`
 or `offline`, use the installation ID returned by discovery. On a first
 offline installation outside the bundled catalog, place the signed
-`index.json` beside the ZIP. The native picker retains the ZIP path.
+`index.json` (x64) or `index-arm64.json` (ARM64) beside the ZIP. The native picker retains the ZIP path.
 The service verifies the index with the desktop's release keys before the
 launcher verifies and installs the selected package.
+
+After switching desktop architectures, reconnect explicitly to replace an older
+signed selection from the other architecture with the matching bundled adapter.
+The old signature identifies the previous selection. Only the signed native
+bundle can supply the new executable. Recovery never performs this migration,
+and a newer selection cannot be downgraded.
 
 For an existing selection use its agent ID with `disable`, `enable`,
 `rollback` or `remove-adapter`. Disabling keeps the selection. Removing

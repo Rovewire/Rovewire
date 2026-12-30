@@ -79,8 +79,9 @@ export function updatePairing({ root, adapterVersion, releaseVersion, fromDir, a
   // Finish validating all rules, IDs and download targets before writing any pin.
   checkAdapterPairing({ adapterVersion, lock, catalog, arch });
   for (const [id, bytes] of rules) {
-    const platform = JSON.parse(bytes).platforms?.[0];
-    if (id !== 'dsh' && (platform || arch === 'arm64') && (platform?.os !== 'windows' || platform.arch !== arch)) throw Error('Discovery target mismatch for ' + id);
+    const { platforms } = JSON.parse(bytes);
+    if (!Array.isArray(platforms) || platforms.length !== 1 || platforms[0].os !== 'windows' ||
+        (id !== 'dsh' && platforms[0].arch !== arch)) throw Error('Discovery target mismatch for ' + id);
   }
   if (existsSync(join(fromDir, target.index))) {
     const publicKey = readFileSync(join(root, 'apps/desktop/shared/update-public-keys/adapter-index-public.pem'));
@@ -148,7 +149,7 @@ if (import.meta.main) {
         '--dir', tmpDir,
       ], { stdio: 'inherit' });
       if (signedRelease && !existsSync(join(tmpDir, target.index))) {
-        throw new Error('The Adapter release is missing its signed index.json');
+        throw new Error('The Adapter release is missing its signed ' + target.index);
       }
       fromDir = tmpDir;
     }

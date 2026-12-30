@@ -24,7 +24,7 @@ if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$OutDir\SHA256SUM
 if (!$Dumpbin) {
     $Dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source
     if (!$Dumpbin) {
-        $Dumpbin = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe' |
+        $Dumpbin = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Host$arch\$arch\dumpbin.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     }
 }

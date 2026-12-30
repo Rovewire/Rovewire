@@ -108,12 +108,12 @@ fn supports_node(minimum: &Value) -> bool {
         let parts = [numbers.next()??, numbers.next()??, numbers.next()??];
         numbers.next().is_none().then_some(parts)
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(windows, target_arch = "aarch64"))]
     let pin: Value = serde_json::from_str(include_str!(
         "../../../../../scripts/distribution/node-windows-arm64.json"
     ))
     .unwrap();
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(all(windows, target_arch = "aarch64")))]
     let pin: Value = serde_json::from_str(include_str!(
         "../../../../../scripts/distribution/node-windows-x64.json"
     ))
