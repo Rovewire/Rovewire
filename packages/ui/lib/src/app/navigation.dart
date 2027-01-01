@@ -146,12 +146,78 @@ extension _Navigation on _WorkbenchState {
         _diagnostics = null;
         _notice = null;
       });
+    _recent = null;
+    final revision = object(directory.status['lan'])['revision'];
+    if (row['dial'] == true) {
+      try {
+        final connected = await runtime.settingsAction('pairing', {
+          'action': 'direct',
+          'id': row['deviceId'],
+          'mark': row['mark'],
+          'revision': revision,
+        });
+        if (!mounted || n != _action) return;
+        await directory.refresh();
+        if (!mounted || n != _action) return;
+        final current = objects(
+          object(directory.status['lan'])['networks'],
+        ).firstOrNull;
+        final verified = directory.sessions
+            .where(
+              (item) =>
+                  item['deviceId'] == row['deviceId'] &&
+                  item['shareId'] == row['shareId'] &&
+                  item['host'] == row['host'] &&
+                  item['mark'] == row['mark'] &&
+                  item['dial'] != true,
+            )
+            .singleOrNull;
+        if (verified == null ||
+            current == null ||
+            current['id'] != connected['network']) {
+          throw const ClientFailure('changed');
+        }
+        return await _open(verified, after: after);
+      } catch (e) {
+        if (mounted && n == _action) _report(e);
+      }
+      return;
+    }
+    if (row['recent'] != null && row['deviceId'] != null) {
+      final offline = row['offline'] == true;
+      if (offline) s.leave();
+      unawaited(
+        runtime
+            .settingsAction('pairing', {
+              'action': 'recent',
+              'id': row['recent'],
+              'revision': revision,
+            })
+            .then((value) {
+              if (!mounted ||
+                  n != _action ||
+                  revision != object(directory.status['lan'])['revision'] ||
+                  !offline && !s.selecting)
+                return;
+              _modify(() {
+                _recentAction = n;
+                _recent = {...value, 'offline': offline, 'revision': revision};
+                _list = false;
+              });
+            })
+            .catchError((Object e) {
+              if (offline && mounted && n == _action) _report(e);
+            }),
+      );
+      if (offline) return;
+    }
     final work = s.open(row);
     final opening = _narrow && _list && s.selecting;
     if (opening) _modify(() => _list = false);
     _keyTarget.requestFocus();
     await work;
     if (!mounted || n != _action) return;
+    if (_recentAction == n && _recent != null) _modify(() => _recent = null);
     if (!s.online) {
       if (opening && !s.selecting) _modify(() => _list = true);
       return;

@@ -57,6 +57,7 @@ class EditorRecord {
       readingPosition = string(stored['readingPosition']),
       follow = stored['follow'] != false;
   final String scope;
+  final inherited = <String, String>{};
   String text;
   int cursor;
   double offset;
@@ -122,6 +123,23 @@ class EditorRecords {
         _loading.remove(scope);
       }
     });
+  }
+
+  Future<EditorRecord> openWithSources(
+    String scope,
+    Map<String, String> sources,
+  ) async {
+    final current = await open(scope);
+    final inherited = <String, String>{};
+    for (final source in sources.entries) {
+      if (source.key == scope) continue;
+      final previous = await open(source.key);
+      if (previous.text.isNotEmpty) inherited[source.value] = previous.text;
+    }
+    current.inherited
+      ..clear()
+      ..addAll(inherited);
+    return current;
   }
 
   void _trim() {

@@ -110,6 +110,7 @@ impl HostRequest {
                         mode.as_str(),
                         None,
                         Some(max_entries.unwrap_or(64).clamp(1, 64)),
+                        host.managed(),
                     )
                     .map_err(|e| e.gateway())?,
             ),

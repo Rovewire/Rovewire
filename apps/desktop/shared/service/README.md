@@ -8,8 +8,10 @@ for POST requests. Keep this value private. The session key in
 ## Desktop pairing and access
 
 Use [the pairing steps](../../../../README.md#connect-two-desktop-workbenches)
-to connect a controller to a host. The host runs the agent. Connection
-direction does not change those roles.
+to join a personal device network. A computer can run its own agent,
+control several other computers and serve authorized views of its local
+workspaces at the same time. Each installation joins one active network
+at a time. Switching networks closes the previous network's links.
 
 The local browser uses `POST /api/pairing` through the existing service
 origin, session header and event-stream client ID. Only the initiating
@@ -37,20 +39,44 @@ invitation. The browser never receives the device private key.
   privileged tools and approval settings appropriate for the paired user.
   Raw Gateway control, adapter management and local service administration
   stay on the owning computer.
-- On startup each peer dials immediately. Following a failure or link loss
+- The active network carries membership updates and signed presence
+  statements over authenticated links. Small networks attempt direct
+  connections. Above four members automatic dialing targets two ring
+  neighbours. A signed directory summary carries up to 50 authorized
+  titles, agent and workspace identifiers, activity and running state.
+  A relay can reuse unchanged rows from the previous summary. The receiver
+  reconstructs the full payload and verifies the original signature before
+  displaying it. When the baseline is missing the receiver requests a
+  complete signed summary from that neighbour. Opening a row establishes a
+  direct link and rechecks the current network, device, grant and session
+  against the owner's catalog. Conversation text travels on the direct link.
+  Removing a member invalidates its membership in this network. Other
+  devices apply the change when they receive it.
+- Each connection has an independent retry schedule. Following a failure or link loss
   the five retry delays are 1, 2, 4, 8 and 16 seconds. A verified incoming
   connection cancels the retry sequence, including during backoff. Exhaustion
   stops outgoing attempts only. A manual disconnect pauses the connection
-  until resumed locally or the service restarts.
-- The controller stores a bounded index of display metadata in its local
-  profile. Previously opened history can remain available in memory while
-  disconnected. Access changes take effect on the host immediately and
-  prune the controller's view when received. Revocation cannot erase copies
+  across restarts until the user resumes it locally.
+- A subscription can reuse rows from its last snapshot, including rows
+  that moved after a new message arrived. A different view, grant or
+  owner epoch resets the baseline. The owner orders remote actions at
+  admission and passes queue and steering choices to the agent. After a
+  successful answer, an old approval revision cannot be submitted again.
+- Merged networks require new owner authorization before any old text can
+  be shown. Once the owner confirms the conversation, the client offers
+  separate drafts labeled by their original networks. Selecting a draft
+  inserts text into the editor without sending it.
+- The controller stores per-association display metadata and up to 4 MiB
+  of recent text per opened remote conversation. Previously cached text
+  can be read offline. A pause in either control direction hides that
+  text, and withdrawal of the grant prunes it when received. Cache
+  management is scoped to the active network. Low disk space can evict
+  older cached text across networks. Revocation cannot erase copies
   already made by the peer. For a write with an uncertain outcome, use
   the receipt lookup on the original binding before considering a retry.
 
 To exercise the paired transport in the Node tests, build `rovewire-gateway`
-and set `ROVEWIRE_GATEWAY_BIN` to the absolute executable path. The two
+and set `ROVEWIRE_GATEWAY_BIN` to the absolute executable path. The
 service tests use isolated profiles and explicit loopback listeners.
 
 ## Session snapshot

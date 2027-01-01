@@ -123,10 +123,14 @@ fn page(x: &Exchange, result: &Value) -> bool {
         let Some(start) = end.checked_sub(1 + records.len() as u64) else {
             return false;
         };
+        // Tail-anchored histories use an interior cursor origin. They can
+        // end above one after the reader discovers the first real record.
+        let more = result["has_more"] == true;
+        let anchored = (1 << 47..1 << 49).contains(&cut) && start + 1 >= 1 << 47;
         if end > cut + 1
             || (records.is_empty() && start != 0)
-            || (result["has_more"] == true) != (start > 0)
-            || (start > 0 && decimal(&result["next"]) != Some(start + 1))
+            || (more && (start == 0 || decimal(&result["next"]) != Some(start + 1)))
+            || (!more && start > 0 && !anchored)
         {
             return false;
         }

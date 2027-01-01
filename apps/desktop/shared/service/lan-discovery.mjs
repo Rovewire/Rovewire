@@ -32,7 +32,8 @@ export function onLink(ip, interfaces) {
 export async function discoverLan({host, port = 41871, self, offer, paired, received, failed}) {
   const socket = createSocket({type:'udp4', reuseAddr:true});
   const members = new Set();
-  let closed = false, interfaces = [], lastReply = 0, bucket = 0, packets = 0;
+  const replies = new Map();
+  let closed = false, interfaces = [], bucket = 0, packets = 0;
   function refresh() {
     interfaces = lanInterfaces(host);
     for (const ip of members) if (!interfaces.some(item => item.address === ip)) {
@@ -61,21 +62,22 @@ export async function discoverLan({host, port = 41871, self, offer, paired, rece
     if (++packets > 100 || !onLink(source.address, interfaces)) return;
     const msg = JSON.parse(data.toString());
     if (msg?.protocol !== protocol || msg.id === self.id || !isId(msg.id)) return;
-    const peer = paired();
+    const peer = paired(msg.id);
     if (msg.type === 'browse' || msg.type === 'find') {
-      if (now - lastReply < 250) return;
+      const key = msg.type === 'browse' ? 'browse' : msg.id;
+      if (now - (replies.get(key) ?? 0) < 250) return;
       if (msg.type === 'browse') {
         const invitation = offer();
-        if (!invitation || peer) return;
-        lastReply = now;
+        if (!invitation) return;
+        replies.set(key,now);
         publish({type:'offer', ...self, token:invitation.token});
       } else if (peer?.id === msg.id && msg.target === self.id) {
-        lastReply = now;
+        replies.set(key,now);
         publish({type:'found', port:self.port, target:msg.id});
       }
     } else if (isPort(msg.port)) {
       const address = {ip:source.address, port:msg.port};
-      if (msg.type === 'offer' && !peer && typeof msg.token === 'string' && /^[a-f0-9-]{36}$/.test(msg.token)) {
+      if (msg.type === 'offer' && typeof msg.token === 'string' && /^[a-f0-9-]{36}$/.test(msg.token)) {
         received({...deviceInfo(msg), ...address, token:msg.token});
       } else if (msg.type === 'found' && msg.target === self.id && peer?.id === msg.id) {
         received({id:msg.id, ...address});

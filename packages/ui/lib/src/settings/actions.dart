@@ -59,8 +59,10 @@ String problem(Object error) => switch (errorCode(error)) {
   'invalid_index' => '无法验证兼容的适配器版本，请重试或导入官方离线包。',
   'invalid_package' => '安装包校验失败，文件可能已损坏或与当前版本不匹配。请下载对应版本的官方 ZIP。',
   'invalid_host_binary' => '无法识别这个安装，请重新扫描或选择正确的程序文件。',
-  'incompatible_kernel' => '版本不兼容，请更新 Agent 后重新扫描。',
-  'incompatible_store' => '暂时无法安全读取已有会话，请检查版本和数据目录。',
+  'incompatible_kernel' => '当前 Agent 未通过接口检查，请核对所选程序和可用功能。',
+  'incompatible_store' => '暂时无法安全读取已有会话，请核对原生数据目录和数据库状态。',
+  'wsl_codex_required' =>
+    '历史保存在 WSL 中，请通过 ROVEWIRE_WSL_CODEX 指定同一发行版内的 Codex 原生程序路径。',
   'recovery_required' => '连接需要恢复，请退出并重新打开 Rovewire。',
   'release_pending' => '原连接尚未完全断开，请在状态刷新后再试。',
   'stale_generation' => '所选安装已更改，请重新选择。',

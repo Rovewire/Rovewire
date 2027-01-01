@@ -10,6 +10,28 @@ import 'harness.dart';
 
 void main() {
   testWidgets(
+    'a provisional tail is readable until the verified composer replaces it',
+    (tester) async {
+      final h = Harness(
+        tester,
+        snapshot: session(patch: {'historyPreview': 'checking'}),
+      );
+      await h.render();
+      expect(find.text('已显示最近的消息，正在核对完整历史…'), findsOneWidget);
+      expect(h.writes, isEmpty);
+      h.raw = session(patch: {'historyPreview': 'failed'});
+      await h.render();
+      expect(find.text('历史核对失败，请重新打开对话。'), findsOneWidget);
+      h.raw = session();
+      await h.render();
+      expect(find.text('已显示最近的消息，正在核对完整历史…'), findsNothing);
+      await h.type('核对后继续');
+      expect(h.controller.text, '核对后继续');
+      expect(h.writes, isEmpty);
+    },
+  );
+
+  testWidgets(
     'running messages use turn and queue guards, Ctrl Enter never silently falls back',
     (tester) async {
       final h = Harness(tester, snapshot: session(running: true));

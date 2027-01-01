@@ -1,4 +1,4 @@
-import { createHmac, createPrivateKey, generateKeyPairSync, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, createPrivateKey, createPublicKey, sign, verify, generateKeyPairSync, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
@@ -42,11 +42,21 @@ export function deviceProfile(root, name = hostname()) {
   const { crv, d, x } = key.export({format:'jwk'});
   if (crv !== 'Ed25519') throw lanError('invalid_identity');
   const local = deviceInfo({ id:Buffer.from(x, 'base64url').toString('hex'), name, platform:process.platform });
-  const raw = privateFile(record, 128 * 1024);
+  const raw = privateFile(record, 4 * 1024 * 1024);
   const data = raw && JSON.parse(raw);
-  if (data && (data.owner !== local.id || data.version !== 1)) throw lanError('invalid_identity');
+  if (data && (data.owner !== local.id || ![1,2].includes(data.version))) throw lanError('invalid_identity');
   return {
-    local, peer:data?.peer ?? null,
+    local, peer:data?.peer ?? null, networks:data?.version === 2 ? data.networks : undefined,
+    saveNetworks(networks,peer) {
+      const state = {version:2,owner:local.id,networks,peer};
+      if (Buffer.byteLength(JSON.stringify(state,null,2)) >= 4 * 1024 * 1024) throw lanError('backpressure');
+      atomicJson(record,state);
+      this.networks = networks;
+      this.peer = peer;
+    },
+    signPresence(statement) {
+      return sign(null,presenceBytes(statement),key).toString('base64url');
+    },
     init() {
       if (!initialized) {
         writeFileSync(identity, key.export({type:'pkcs8', format:'der'}), {flag:'wx', mode:0o600});
@@ -59,6 +69,19 @@ export function deviceProfile(root, name = hostname()) {
       this.peer = peer;
     },
   };
+}
+
+function presenceBytes({network,device,ticket,time,online,t,payload}) {
+  if (t==='directory') return Buffer.from(JSON.stringify(['rovewire/lan/directory/1',network,device,ticket,time,payload]));
+  return Buffer.from(JSON.stringify(['rovewire/lan/presence/1',network,device,ticket,time,online]));
+}
+
+export function verifyPresence(statement,now) {
+  const {device,time,online,signature} = statement;
+  if (!isId(device) || typeof online!=='boolean' || !Number.isSafeInteger(time) ||
+      time>now+5000 || time<=now-20000 || typeof signature!=='string' || signature.length!==86) return false;
+  const key = createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x:Buffer.from(device,'hex').toString('base64url')}});
+  return verify(null,presenceBytes(statement),key,Buffer.from(signature,'base64url'));
 }
 
 export function newInvite(now) {

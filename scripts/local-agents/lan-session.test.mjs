@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import {appendFileSync,closeSync,mkdirSync,openSync,readFileSync,writeSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import test from 'node:test';
 import {LanDesktop} from '../../apps/desktop/shared/service/lan-desktop.mjs';
@@ -56,7 +57,7 @@ async function devices(t,count) {
   const call = (op,key,body={})=>client.request(op,key,body,id);
   return {...server,host,laptop,attach,get client(){return client;},call,
     bind:async mode=>(await call('bind',null,{host:client.index.prefix+'fixture',
-      workspaceId:'w',nativeHandle:'native',mode,requestId:randomUUID()})).session,
+      workspaceId:'w',nativeHandle:server.handle,mode,requestId:randomUUID()})).session,
     watch:(key,visible)=>client.subscribe(id,{binding_id:key,visible}),
     pause:()=>action(client,'disconnect'),
     resume:async()=>{
@@ -146,6 +147,125 @@ test('a background turn overflows the live ring and resumes with one copy of the
     t.diagnostic(JSON.stringify({overflows:d.native.overflows,...Object.fromEntries(d.stats)}));
   });
 
+const claudeHost = process.env.ROVEWIRE_CLAUDE_HOST;
+test('a large on-disk Claude transcript reaches the controller in bounded pages through the real gateway',
+  {timeout:180000,skip:integration.skip || (!claudeHost && 'Set ROVEWIRE_CLAUDE_HOST to the compiled host.js')},async t=>{
+    const {Host} = await import(pathToFileURL(claudeHost));
+    const mib = Number(process.env.ROVEWIRE_HISTORY_STRESS_MIB ?? 18);
+    assert.ok(Number.isInteger(mib) && mib>=18 && mib<=2048);
+    const sessionId = randomUUID();
+    const fill = '远程历史'.repeat(680);
+    const text = n => 'message '+n+' '+fill+' End '+n;
+    let bytes=0, count=0, writes=0, file, cwd, middle, middleOffset;
+    const line = n => JSON.stringify({sessionId,cwd,type:n%2?'assistant':'user',message:{content:text(n)}})+'\n';
+    const d = await devices(t,async ({api,dir,host,identity})=>{
+      cwd = join(dir,'workspace');
+      const home = join(dir,'profile');
+      const folder = join(home,'.claude','projects','fixture');
+      mkdirSync(cwd);
+      mkdirSync(folder,{recursive:true});
+      file = join(folder,sessionId+'.jsonl');
+      const fd = openSync(file,'wx');
+      try {
+        while (bytes<mib*1024*1024) {
+          const chunk = Buffer.from(line(++count));
+          assert.equal(writeSync(fd,chunk),chunk.length);
+          bytes+=chunk.length;
+        }
+      } finally { closeSync(fd); }
+      // Only loaded history has proofs. Edit a known row in the previous
+      // page while the user is reading the newest page.
+      middle=count-74;
+      middleOffset=bytes;
+      for(let i=middle;i<=count;i++)middleOffset-=Buffer.byteLength(line(i));
+      const installation = {host,name:'claude-code',home,state:dir,exe:'unused',version:'1',env:{},
+        workspaces:{w:{root:cwd,read:[identity],write:[],create:[]}}};
+      const adapter = new Host(installation,()=>{ writes++; throw Error('Unexpected model request'); });
+      await adapter.discoverHistory();
+      return {adapter,handle:api.alias(host,'w',sessionId)};
+    });
+    const start = performance.now();
+    const opening = await d.bind('read');
+    const bindMs = Math.round(performance.now()-start);
+    const first=opening;
+    assert.ok(!first.historyPreview);
+    assert.equal(first.rows.length,50);
+    assert.equal(first.controls.can_submit,false);
+    const cursor=n=>String(BigInt(first.cut)-BigInt(count)+BigInt(n));
+    assert.ok(BigInt(first.cut)>=2n**47n);
+    const readyMs=Math.round(performance.now()-start);
+    const verify = (result,last)=>{
+      assert.equal(result.rows.length,50);
+      for (const [i,row] of result.rows.entries()) {
+        const n = last-49+i;
+        assert.equal(row.cursor,cursor(n));
+        assert.ok(row.text===text(n));
+      }
+      const size = Buffer.byteLength(JSON.stringify(result.rows));
+      assert.ok(size < 1024*1024);
+      return size;
+    };
+    const tail = verify(first,count);
+    const older = verify(await d.call('history',first.key,{before:first.next,through:first.cut}),count-50);
+    await d.pause();
+    await until(()=>!d.host.pairing.connected,'offline read');
+    const [saved] = d.client.history.files.values();
+    assert.ok(saved.bytes<=4*1024*1024);
+    assert.ok(d.client.history.read(saved.id).rows.at(-1).text===text(count));
+    appendFileSync(file,line(count+1)+line(count+2));
+    await d.resume();
+    const changedAt=performance.now();
+    const next = (await d.call('snapshot',first.key)).session;
+    const appendMs=Math.round(performance.now()-changedAt);
+    assert.equal(next.viewId,first.viewId);
+    assert.equal(next.cut,cursor(count+2));
+    assert.ok(next.rows.at(-1).text===text(count+2));
+    assert.equal(next.rows.filter(row=>row.cursor===cursor(count)).length,1);
+    // An older edit concealed by a simultaneous append leaves both old
+    // edges intact. Stay on the same view until the affected page is read.
+    const changed = openSync(file,'r+');
+    try {
+      const replacement = Buffer.from(line(middle).replace('message ','MESSAGE '));
+      assert.equal(writeSync(changed,replacement,0,replacement.length,middleOffset),replacement.length);
+    } finally { closeSync(changed); }
+    appendFileSync(file,line(count+3)+line(count+4));
+    const withEdit=(await d.call('snapshot',first.key)).session;
+    assert.equal(withEdit.viewId,next.viewId);
+    assert.equal(withEdit.cut,cursor(count+4));
+    assert.ok(withEdit.rows.at(-1).text===text(count+4));
+    const editedAt=performance.now();
+    await assert.rejects(d.call('history',first.key,{before:cursor(middle+1),through:withEdit.cut}),
+      {code:'stale_cursor'});
+    let reset;
+    assert.ok(await waitFor(async()=>{
+      reset=(await d.call('snapshot',first.key)).session;
+      return reset.viewId!==next.viewId && !reset.historyPreview;
+    },120000),'refresh after requesting an edited older page');
+    const resetMs=Math.round(performance.now()-editedAt);
+    assert.notEqual(reset.viewId,withEdit.viewId);
+    assert.ok(reset.rows.at(-1).text===text(count+4));
+    const revised=await d.call('history',first.key,{before:String(BigInt(reset.cut)-BigInt(count+4-middle-1)),through:reset.cut});
+    assert.ok(revised.rows.at(-1).text===text(middle).replace('message ','MESSAGE '));
+    if (mib===18) {
+      let page=reset, expected=count+4;
+      for (;;) {
+        assert.equal(page.cut,reset.cut);
+        for (const row of page.rows.toReversed()) {
+          assert.ok(row.text===(expected===middle ? text(expected).replace('message ','MESSAGE ') : text(expected)));
+          expected--;
+        }
+        assert.equal(page.hasMore,expected>0);
+        if (!page.hasMore) break;
+        assert.ok(page.rows.length>0);
+        page=await d.call('history',first.key,{before:page.next,through:reset.cut});
+      }
+      assert.equal(expected,0);
+    }
+    assert.ok([...d.client.history.files.values()].every(item=>item.bytes<=4*1024*1024));
+    assert.equal(writes,0);
+    t.diagnostic(JSON.stringify({bytes,count,bindMs,readyMs,appendMs,resetMs,preview:!!opening.historyPreview,tail,older,cached:saved.bytes,...Object.fromEntries(d.stats)}));
+  });
+
 test('a remote client walks a pinned history through disconnect, append, rewrite and truncation',
   integration,async t=>{
     const size = 12001;
@@ -210,7 +330,7 @@ test('read-only, write and revoked grants constrain remote history, pending page
     const catalog = () => d.client.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
       ()=>({hosts:{},workspaces:[],sessions:[]}));
     assert.equal((await catalog()).sessions.length,1);
-    const cache = () => readFileSync(join(d.laptop,'config','lan-index.json'),'utf8');
+    const cache = () => readFileSync(d.client.index.file,'utf8');
     assert.doesNotMatch(cache(),/private-output|private-arguments|line 100/);
     const started = Promise.withResolvers(), release = Promise.withResolvers();
     d.native.before = async x=>{
@@ -389,7 +509,7 @@ test('a disconnected observer cannot recover withdrawn live details from its old
     const catalog = await d.client.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
       ()=>({hosts:{},workspaces:[],sessions:[]}));
     assert.equal(catalog.sessions.length,1);
-    assert.doesNotMatch(readFileSync(join(d.laptop,'config','lan-index.json'),'utf8'),forbidden);
+    assert.doesNotMatch(readFileSync(d.client.index.file,'utf8'),forbidden);
     assert.equal(d.native.writes,0);
   });
 

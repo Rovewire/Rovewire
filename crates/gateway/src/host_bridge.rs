@@ -114,6 +114,8 @@ enum LocalRequest<'a> {
         import_after: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         max_entries: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        window_only: Option<bool>,
     },
     Create {
         workspace_id: &'a str,
@@ -423,6 +425,7 @@ impl PiBridge {
         mode: &str,
         import_after: Option<&str>,
         max_entries: Option<u32>,
+        window_only: bool,
     ) -> Result<OpenData, BridgeError> {
         decode(self.request(
             peer,
@@ -432,6 +435,7 @@ impl PiBridge {
                 mode,
                 import_after,
                 max_entries,
+                window_only: window_only.then_some(true),
             },
         )?)
     }

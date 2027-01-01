@@ -24,6 +24,27 @@ fn edge(head: usize, first: usize) -> Value {
 }
 
 #[test]
+fn native_tail_can_reach_a_nonzero_origin_without_inventing_more_rows() {
+    let b = binding();
+    let j = Journal::open(Path::new(":memory:")).unwrap();
+    let n = 1usize << 48;
+    let mut token = edge(n, n - 1);
+    token["floor"] = json!((n - 1).to_string());
+    let rows = [row(1), row(2)];
+    let result = j
+        .native_page(&b, "history.page", &json!({}), &Value::Null, &token, &rows)
+        .unwrap();
+    assert_eq!(result["has_more"], false);
+    assert!(result.get("next").is_none());
+    let saved = j.checkpoint(&b).unwrap();
+    token["floor"] = json!(n.to_string());
+    assert_eq!(
+        j.native_page(&b, "history.page", &json!({}), &saved, &token, &rows),
+        Err("adaptation_incomplete")
+    );
+}
+
+#[test]
 fn native_tail_keeps_only_a_checkpoint_and_survives_restart() {
     let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
     let b = binding();

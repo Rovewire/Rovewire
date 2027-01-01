@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { newGroup } from './lan-networks.mjs';
 import { LanPairing } from './lan-pairing.mjs';
 import { deviceProfile, proof, rotationMs } from './lan-trust.mjs';
 import { waitFor } from './wait-for.mjs';
@@ -53,6 +54,29 @@ function harness(t, options = {}) {
   }
   return {endpoint,wires,apply};
 }
+
+test('an existing pair can reconnect during a staggered upgrade without changing direction or grants',async t=>{
+  for (const role of ['host','controller']) {
+    const association = randomUUID();
+    const peer = {...remote,role,association,ip,port:41001,workspaces:[workspaces[0]]};
+    const profile = {peer,local,saveNetworks(groups){this.networks=groups;}};
+    const {endpoint,wires} = harness(t,{profile});
+    await act(endpoint,'invite',{flow:1});
+    const {events,sent} = wires[0];
+    events.opened({link:1,id:remote.id,ip});
+    events.message(1,{t:'resume',association,device:remote,port:41001});
+    assert.equal(endpoint.connected,true);
+    assert.equal(endpoint.peer.association,association);
+    assert.deepEqual(sent.map(row=>row.data.t),role==='host'?['resumed','shares']:['resumed']);
+    if (role==='controller') {
+      events.message(1,{t:'shares',workspaces:[workspaces[1]]});
+      assert.deepEqual(endpoint.status().peer.remoteWorkspaces,[workspaces[1]]);
+    } else {
+      assert.deepEqual(sent[1].data.workspaces,[workspaces[0]]);
+      assert.equal(endpoint.status().peer.canControl,false);
+    }
+  }
+});
 
 test('consent applies to one request even when the same device reapplies between polls',async t=>{
   const {endpoint,wires,apply} = harness(t);
@@ -165,6 +189,9 @@ test('startup and repeated retry clicks share a single attempt, invalidated by a
   let attempts = 0;
   wire.dial = () => { attempts++; started.resolve(); return opened.promise; };
   endpoint.start();
+  assert.equal(endpoint.status().peer.state,'paused');
+  assert.equal(attempts,0);
+  await act(endpoint,'retry',{revision});
   await started.promise;
   assert.equal(endpoint.status().peer.state,'connecting');
   await Promise.all(Array.from({length:3},()=>act(endpoint,'retry',{revision})));
@@ -339,4 +366,171 @@ test('discover, rotate, verify both proofs, approve scopes and reconnect persist
   await until(()=>!laptop.peer && !restarted.peer,'remove both grants');
   assert.equal(deviceProfile(laptop.root).peer,null);
   assert.equal(deviceProfile(restarted.root).peer,null);
+});
+
+test('abandoning a confirmation creates no membership and offline mutual removal survives restart',real,async t=>{
+  const {launch}=setup(t);
+  const a=launch('a','A'),b=launch('b','B');
+  const request=async flow=>{
+    const {invite}=await act(a,'invite',{flow});
+    await act(b,'discover',{flow});
+    await until(async()=>(await inspect(b)).discovered.some(d=>d.id===a.local.id),'discovery');
+    await act(b,'join',{id:a.local.id,code:invite.code,flow,review:true});
+    await until(async()=>(await inspect(b)).joining?.networkId,'initial confirmation');
+    const {networkId}=(await inspect(b)).joining;
+    await act(b,'confirm',{id:a.local.id,networkId,permissions:{mode:'none'}});
+    await until(async()=>(await inspect(a)).pending,'pending confirmation');
+    return (await inspect(a)).pending;
+  };
+  const abandoned=await request(1);
+  await act(b,'cancel',{flow:1});
+  await until(async()=>!(await inspect(a)).pending,'owner discards abandoned approval');
+  assert.equal(a.groups.length+b.groups.length,0);
+  const accepted=await request(2);
+  await assert.rejects(act(a,'accept',abandoned),{code:'stale_revision'});
+  await act(a,'accept',accepted);
+  await until(()=>a.connected && b.connected,'paired');
+  await act(a,'disconnect',{revision:a.revision});
+  await until(()=>!b.connected,'manually disconnected');
+  for (const peer of [a,b]) await act(peer,'unpair',{revision:peer.revision});
+  for (const peer of [a,b]) await peer.stop();
+  const left=launch('a','A'),right=launch('b','B');
+  for (const peer of [left,right]) {
+    assert.equal(peer.peers().length,0);
+    assert.equal(peer.group.removed.length,1);
+    assert.throws(()=>peer.send({t:'request'}),{code:'disconnected'});
+  }
+});
+
+test('five profiles relay signed presence and open a direct link on request',real,async t=>{
+  const base = mkdtempSync(join(tmpdir(),'rw-presence-'));
+  const discoveryPort = randomInt(54500,55300);
+  const roots = Array.from({length:5},(_,i)=>join(base,String(i)));
+  const profiles = roots.map((root,i)=>deviceProfile(root,'Station '+i));
+  const network = newGroup(profiles[0].local);
+  for (const profile of profiles.slice(1)) {
+    network.members.push({...profile.local,ticket:randomUUID()});
+  }
+  const inbox = [];
+  const devices = profiles.map((profile,i)=>{
+    profile.init();
+    profile.saveNetworks([structuredClone(network)],null);
+    return new LanPairing({gateway,root:roots[i],profile,host:ip,discoveryPort,
+      workspaces:()=>[],changed(){},detached(){},receive:data=>inbox.push([i,data])});
+  });
+  t.after(async()=>{
+    await Promise.all(devices.map(d=>d.stop()));
+    rmSync(base,{force:true,recursive:true});
+  });
+  for (const d of devices) d.start();
+  const status = ()=>devices[0].status().peers;
+  await until(()=>devices.every(d=>d.status().peers.filter(p=>p.state==='connected').length===2),
+    'only two adjacent connections per device');
+  await until(()=>status().filter(p=>p.available && p.state==='disconnected').length===2,
+    'non-neighbours are visible through signed updates');
+  assert.deepEqual(inbox,[]);
+  const target = status().find(p=>p.state==='disconnected');
+  assert.throws(()=>devices[0].send({t:'direct'},target.id),{code:'disconnected'});
+  await act(devices[0],'retry',{id:target.id,revision:devices[0].revision});
+  await until(()=>status().find(p=>p.id===target.id).state==='connected','foreground connection');
+  devices[0].send({t:'direct'},target.id);
+  await until(()=>inbox.length,'direct frame delivered');
+  assert.deepEqual(inbox,[[profiles.findIndex(p=>p.local.id===target.id),{t:'direct'}]]);
+});
+
+test('two representatives confirm a merge and both previous networks converge',real,async t=>{
+  const {launch}=setup(t);
+  const a=launch('a','A'),b=launch('b','B'),c=launch('c','C'),d=launch('d','D');
+  async function connect(host,client,flow,merge=false) {
+    const {invite}=await act(host,'invite',{flow});
+    await act(client,'discover',{flow});
+    await until(async()=>(await inspect(client)).discovered.some(p=>p.id===host.local.id),'find inviter');
+    await act(client,'join',{flow,id:host.local.id,code:invite.code,review:true});
+    await until(async()=>(await inspect(client)).joining?.networkId,'first confirmation');
+    assert.equal((await inspect(host)).pending,undefined);
+    const {networkId}=(await inspect(client)).joining;
+    const permissions={mode:'partial',workspaces:['a']};
+    await act(client,'confirm',{id:host.local.id,networkId,permissions,merge});
+    await until(async()=>(await inspect(host)).pending,'second confirmation');
+    const pending=(await inspect(host)).pending;
+    const approval={id:pending.id,approvalId:pending.approvalId,permissions};
+    if (merge) {
+      assert.equal(pending.merge,client.group.id);
+      await assert.rejects(act(host,'accept',approval),{code:'stale_revision'});
+      assert.equal(host.group.members.length,2);
+    }
+    await act(host,'accept',{...approval,merge:pending.merge});
+    await until(()=>host.group?.id===client.group?.id && client.connected,'approved network');
+  }
+  await connect(a,b,1);
+  await connect(c,d,1);
+  const original=[a.group.id,c.group.id];
+  await connect(a,c,2,true);
+  await until(()=>[a,b,c,d].every(device=>device.group.id===a.group.id &&
+    device.group.members.length===4 && device.groups.length===1),'four members see one merged network');
+  assert.deepEqual(a.group.origins.sort(),original.sort());
+});
+
+test('independent membership, local switching and merge reconcile an offline workstation',real,async t=>{
+  const {launch}=setup(t);
+  let home=launch('house','Home'), work=launch('office','Office');
+  const laptop=launch('portable','Laptop');
+  const configure=(d,args)=>act(d,'permissions',{...args,revision:d.revision});
+  const join=async (host,flow)=>{
+    const {invite}=await act(host,'invite',{flow});
+    await act(laptop,'discover',{flow});
+    await until(async()=>(await inspect(laptop)).discovered.some(d=>d.id===host.local.id),'new invitation');
+    await act(laptop,'join',{id:host.local.id,flow,code:invite.code});
+    await until(async()=>(await inspect(host)).pending,'check owner');
+    const {id,approvalId}=(await inspect(host)).pending;
+    await act(host,'accept',{id,approvalId,workspaces:['a']});
+    await until(()=>laptop.peer?.id===host.local.id && laptop.connected,'joined correct network');
+  };
+  await join(home,1);
+  const family=home.group.id;
+  await configure(laptop,{mode:'all'});
+  await act(laptop,'danger',{revision:laptop.revision,register:true});
+  await join(work,2);
+  const office=work.group.id;
+  assert.equal(laptop.groups.length,2);
+  assert.equal(laptop.settings.register,false);
+  assert.equal(laptop.settings.mode,'none');
+  await configure(laptop,{mode:'partial',workspaces:['b'],serve:false});
+  await until(()=>!home.connected,'old network offline');
+  const localTasks = [{key:'here',attemptId:'current',canStop:true},{key:'else',attemptId:'keep',canStop:true}];
+  const requested = [], stop = Promise.withResolvers();
+  laptop.localTasks = ()=>localTasks;
+  laptop.stopTask = task=>{ requested.push(task.attemptId);return stop.promise; };
+  for (const item of [{key:'here',attemptId:'previous'},{key:'remote',attemptId:'current'}]) {
+    await assert.rejects(act(laptop,'switch',{networkId:family,revision:laptop.revision,stop:[item]}),
+      {code:'stale_revision'});
+    assert.equal(laptop.group.id,office);
+  }
+  await act(laptop,'switch',{networkId:family,revision:laptop.revision,stop:[localTasks[0]]});
+  assert.equal(laptop.group.id,family);
+  assert.deepEqual(requested,['current']);
+  assert.deepEqual(laptop.status().stoppingTasks,[localTasks[0]]);
+  localTasks.shift();
+  stop.resolve();
+  assert.deepEqual(laptop.status().stoppingTasks,[]);
+  await until(()=>home.connected && !work.connected,'only home connected');
+  assert.equal(laptop.settings.register,true);
+  await work.stop();
+  await act(laptop,'merge',{networkId:office,revision:laptop.revision});
+  assert.equal(laptop.settings.register,true);
+  assert.equal(laptop.groups.length,1);
+  assert.equal(laptop.peers().length,2);
+  work=launch('office','Office');
+  await until(()=>work.group.id===laptop.group.id && home.group.id===laptop.group.id,'both sides migrated');
+  await until(()=>[home,work,laptop].every(d=>d.status().peers.filter(p=>p.state==='connected').length===2),'direct peers after merge');
+  await configure(laptop,{mode:'partial',workspaces:['a']});
+  await configure(laptop,{mode:'all'});
+  assert.equal(laptop.settings.register,false);
+  await work.stop();
+  await until(()=>!laptop.slots.get(work.local.id).active,'work disconnected');
+  await act(laptop,'unpair',{id:work.local.id,revision:laptop.revision});
+  await until(()=>!home.slots.has(work.local.id),'retired membership');
+  work=launch('office','Office');
+  await until(()=>!work.peer,'learned revocation on reconnect');
+  assert.equal(home.peer.id,laptop.local.id);
 });

@@ -3,7 +3,24 @@ import assert from 'node:assert/strict';
 import {catalogTurnOutcome, renderHistoryRecords, SessionHub} from './session-hub.mjs';
 import {mergeLive} from './stream-state.mjs';
 import {sessionRead} from './session-api.mjs';
-import {historyProgress} from './history-window.mjs';
+import {historyProgress,readHistoryWindow} from './history-window.mjs';
+
+test('a complete tail-anchored window stays complete until an append evicts its oldest row',async()=>{
+  const base=2n**48n;
+  const event=n=>({view_id:'view',session_id:'session',cursor:String(base+BigInt(n))});
+  for (const size of [1,50]) {
+    const records=Array.from({length:size},(_,i)=>event(i));
+    const page=await readHistoryWindow({
+      target:{session_id:'session'},features:new Set(['sync.pull']),
+      historyWindow:{view_id:'view',records,cut:records.at(-1).cursor,has_more:false},
+    },async op=>{
+      assert.equal(op,'sync.pull');
+      return {view_id:'view',events:[event(size)],latest_cursor:event(size).cursor,has_more:false};
+    });
+    assert.equal(page.has_more,size===50);
+    assert.equal(page.next,size===50 ? event(1).cursor : null);
+  }
+});
 
 test('only confirmed history import progress can extend an opening read', () => {
   const hint = {code:'backpressure', stage:'observation', effect:'none', retryable:true,
@@ -224,6 +241,43 @@ test('read mode removes details from live, current and older history without mut
   hub.sessions.set(entry.key,reader);
   assert.ok(!JSON.stringify(await hub.historyOlder('s',{before:'1',through:'3'})).includes('demo'));
   assert.ok(JSON.stringify(hub.snapshot(entry)).includes('demo.txt'));
+});
+
+test('failed verification withdraws a provisional page and keeps it out of the writable view',async()=>{
+  const e=activeEntry();
+  e.state={...e.state,state:'idle',truncated:true,head:'history-preview-abc',controls:{can_submit:false}};
+  const hub=new SessionHub({call:async op=>{
+    if(op==='state.read')return {...e.state,truncated:false,head:'next'};
+    throw Object.assign(Error('history_unavailable'),{code:'history_unavailable'});
+  }});
+  hub.sessions.set(e.key,e);
+  assert.equal(hub.snapshot(e).historyPreview,'checking');
+  for(let i=0;i<2;i++) {
+    const snapshot=await hub.readSnapshot(e.key);
+    assert.equal(snapshot.historyPreview,'failed');
+    assert.deepEqual(snapshot.rows,[]);
+    assert.deepEqual(snapshot.drafts,[]);
+    assert.equal(snapshot.controls.can_submit,false);
+  }
+});
+
+test('an unpinned preview supersedes a saved gateway checkpoint exactly once',async()=>{
+  const e=activeEntry();
+  delete e.historyWindow;
+  e.state={...e.state,state:'idle',truncated:true,head:'history-preview-abc',controls:{can_submit:false}};
+  let reads=0;
+  const hub=new SessionHub({call:async op=>{
+    if(op==='state.read')return e.state;
+    assert.equal(op,'history.page');
+    return ++reads===1?{resync_required:true}:{records:[call],cut:'1',view_id:'preview',has_more:true,next:'1'};
+  }});
+  hub.sessions.set(e.key,e);
+  const first=await hub.readSnapshot(e.key);
+  assert.equal(reads,2);
+  assert.equal(first.historyPreview,'checking');
+  assert.equal(first.hasMore,false);
+  assert.equal(first.next,null);
+  assert.equal(first.rows.length,1);
 });
 
 test('view reset invalidates live baseline, in-flight reads and pending controls even within one attempt', async () => {

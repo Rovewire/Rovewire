@@ -45,7 +45,7 @@ class DiagnosticHost {
         .map((d) => string(d['agent']))
         .toSet();
     final sources = object(status['agents'] ?? status['hosts']);
-    final lan = object(status['lan']), peer = object(lan['peer']);
+    final lan = object(status['lan']);
     final hosts = <DiagnosticHost>[];
     void add(String key, Json d, bool fromCatalog) {
       if (key.isEmpty) return;
@@ -55,12 +55,12 @@ class DiagnosticHost {
       final remote =
           remoteId != null ||
           (device.isNotEmpty && device != object(lan['local'])['id']);
+      final peer = remotePeer(lan, device);
       final offline =
           d['offline'] == true ||
           remote &&
               (device.isEmpty ||
                   peer['id'] != device ||
-                  peer['role'] != 'controller' ||
                   peer['state'] != 'connected');
       final connected =
           !offline &&

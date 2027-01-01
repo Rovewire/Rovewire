@@ -716,6 +716,36 @@ class SessionPaneState extends State<SessionPane> {
                     ),
                   ),
                 ),
+              if (s.online && s.writable && _draft.inherited.isNotEmpty)
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final entry in _draft.inherited.entries)
+                        RwButton(
+                          label: '插入草稿 · ${entry.key}',
+                          compact: true,
+                          onPressed: s.busy
+                              ? null
+                              : () {
+                                  if (!_active || !s.writable || !s.online)
+                                    return;
+                                  final text = [
+                                    if (_input.text.isNotEmpty) _input.text,
+                                    entry.value,
+                                  ].join('\n');
+                                  _input.value = TextEditingValue(
+                                    text: text,
+                                    selection: TextSelection.collapsed(
+                                      offset: text.length,
+                                    ),
+                                  );
+                                  _focus.requestFocus();
+                                },
+                        ),
+                    ],
+                  ),
+                ),
               ConversationComposer(
                 key: _composerKey,
                 data: _composer,

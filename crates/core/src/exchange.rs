@@ -78,6 +78,7 @@ pub struct Binding {
 }
 struct Window<'a> {
     head: i64,
+    floor: i64,
     first: i64,
     observed: i64,
     records: &'a [Value],
@@ -524,8 +525,24 @@ impl Journal {
         let observed = decimal(&previous["observed_at"]).unwrap_or_else(now);
         let token = json!({"window_revision":4,"head":head.to_string(),"extent":extent.to_string(),
             "source":next["source"],"observed_at":observed.to_string()});
+        // A tail-anchored reader learns the first position only when
+        // paging reaches the beginning. Never infer it from a short page.
+        let floor = if next.get("floor").is_some() {
+            let floor = number("floor")?;
+            if op != "history.page"
+                || !(1 << 47..1 << 49).contains(&head)
+                || !(1 << 47..=first).contains(&floor)
+                || first > head
+            {
+                return Err("adaptation_incomplete");
+            }
+            floor
+        } else {
+            1
+        };
         let window = Window {
             head,
+            floor,
             first,
             observed,
             records,
@@ -621,6 +638,7 @@ impl Journal {
             }
             Ok(used <= bytes)
         };
+        let window_floor = window.as_ref().map_or(1, |w| w.floor);
         if let Some(w) = window {
             let count = w.records.len() as i64;
             let available = ceiling - after - 1;
@@ -671,7 +689,11 @@ impl Journal {
                 last = row.get(0).map_err(db)?;
             }
         }
-        let more = if reverse { last > 1 } else { last < cut };
+        let more = if reverse {
+            last > window_floor
+        } else {
+            last < cut
+        };
         if reverse {
             items.reverse()
         }

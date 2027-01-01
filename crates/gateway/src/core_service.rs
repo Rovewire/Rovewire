@@ -775,7 +775,12 @@ impl Node {
             host_ref,
             native_session_id,
             &open,
-            true,
+            // The managed reader delivers its history on the first window
+            // request. Avoid declaring an empty legacy cut during bind.
+            !host.managed()
+                || open.native_head.is_some()
+                || !open.entries.is_empty()
+                || open.has_more,
         )?;
         Ok(Output::Bind(HostBindResponse {
             session_id: binding.session_id,

@@ -216,7 +216,7 @@ void main() {
         await t.pump();
         check(RwTokens(appearance: custom));
       }
-      await t.tap(find.text('项目'));
+      await t.tap(find.descendant(of: menu, matching: find.text('项目')));
       await t.pumpAndSettle();
     },
   );

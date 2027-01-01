@@ -44,7 +44,8 @@ function append(page, delta, view, session) {
   }
   const records = page.records.slice(start).concat(delta.events);
   const first = records[0].cursor;
-  return { ...page, records, cut: delta.latest_cursor, has_more: first !== '1', next: first === '1' ? null : first };
+  const more = first !== '1' && (page.has_more || first !== page.records[0]?.cursor);
+  return { ...page, records, cut: delta.latest_cursor, has_more: more, next: more ? first : null };
 }
 
 // Common admits a native record up to 1 MiB. Gateway adds journal metadata.
@@ -87,5 +88,9 @@ export async function readHistoryWindow(entry, call, invalidate) {
       else if (!['unsupported_capability','payload_too_large'].includes(error.code)) throw error;
     }
   }
-  return historyPage(call, entry.target);
+  const current=await historyPage(call,entry.target);
+  // A gateway may still own the previous full checkpoint on host restart.
+  // Only retry an unpinned opening read against the freshly reset view.
+  if (entry.preview && current.resync_required && !view) return historyPage(call,entry.target);
+  return current;
 }

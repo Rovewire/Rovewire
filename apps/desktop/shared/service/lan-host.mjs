@@ -3,6 +3,10 @@ import { basename, dirname } from 'node:path';
 import { lanError } from './lan-trust.mjs';
 import { sessionAction, sessionRead } from './session-api.mjs';
 
+// All remote controllers reach the same owner entry. Acquire order here,
+// before asynchronous admission, never by a remote clock or cursor.
+const operations=new WeakMap();
+const ordered=new Set(['submit','respond','cancel','queue']);
 const reads = new Set(['snapshot','history','candidates']);
 const exchanges = new Set(['interaction.read','job.list','agent.list','resource.read']);
 const hash = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
@@ -36,9 +40,10 @@ export class LanHost {
   #observers = new Map();
   #uploads = new Map();
   #messages = new Map();
+  #catalogWindow;
 
-  constructor({hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver}) {
-    Object.assign(this,{hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver});
+  constructor({hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver,registerWorkspace}) {
+    Object.assign(this,{hub,mounts,workspaceAccess,scheduler,pairing,exchange,deliver,registerWorkspace});
   }
 
   // Use the same applied grant and pinned directory as the local file panel.
@@ -95,6 +100,11 @@ export class LanHost {
     return agents;
   }
 
+  async overview() {
+    const catalog=await this.#catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50});
+    return {sessions:catalog.sessions};
+  }
+
   async #catalog(body) {
     const {hostFilter, workspaceFilter, query, page, limit} = body;
     if (![hostFilter,workspaceFilter,query,page].every(value=>typeof value === 'string' && value.length <= 8192) ||
@@ -122,7 +132,17 @@ export class LanHost {
       if (!roots.some(row=>row.host === host)) continue;
       hosts[host] = {...info,count:sessions.filter(s=>s.host === host && !s.ephemeral).length};
     }
-    return {workspaces,sessions,hosts};
+    // Only the first unfiltered page is eligible. A row can move when
+    // another thread runs, so reference its previous position by digest.
+    if (hostFilter || workspaceFilter || query || page || !body.delta ||
+        sessions.length > 512) return {workspaces,sessions,hosts};
+    const previous = this.#catalogWindow;
+    const tag = randomUUID();
+    const hashes = sessions.map(hash);
+    this.#catalogWindow = {tag,indices:new Map(hashes.map((h,i)=>[h,i]))};
+    if (!previous || previous.tag!==body.base) return {workspaces,sessions,hosts,tag};
+    const patch = hashes.map((h,i)=>previous.indices.get(h) ?? sessions[i]);
+    return {workspaces,hosts,tag,base:previous.tag,patch};
   }
 
   #subscribe(stream,key,visible) {
@@ -151,6 +171,7 @@ export class LanHost {
   }
 
   reset() {
+    this.#catalogWindow = undefined;
     for (const observer of this.#observers.values()) observer.close();
     this.#observers.clear();
     this.#uploads.clear();
@@ -172,13 +193,24 @@ export class LanHost {
 
   // Compare only the already authorized, client-facing projection. A cut
   // alone cannot detect a revised tool result or a newly redacted field.
-  // Keep one opaque tag and digest per subscription, never the body.
-  #window(watch,tag,session) {
+  // Only row fingerprints and an opaque tag remain on the owner.
+  #window(watch,tag,session,allowPatch) {
     if (!watch || !Array.isArray(session?.rows)) return;
     const {hostRef,workspaceId,shareId,sessionId,nativeHandle,mode,epoch,viewId,cut,next,hasMore,rows} = session;
     if (![sessionId,epoch,viewId,mode,cut].every(value=>typeof value === 'string' && value)) return;
     const digest = hash([hostRef,workspaceId,shareId,sessionId,nativeHandle,mode,epoch,viewId,cut,next,hasMore,rows]);
     if (watch.digest !== digest) {
+      const view=hash([hostRef,workspaceId,shareId,sessionId,nativeHandle,mode,epoch,viewId]);
+      const hashes=rows.length<=2048?rows.map(hash):[];
+      if (allowPatch && tag && tag===watch.tag && view===watch.view && hashes.length) {
+        const patch=hashes.map((h,i)=>watch.positions.get(h)??rows[i]);
+        if (patch.some(Number.isInteger)) {
+          session.rowsDelta={base:tag,items:patch};
+          delete session.rows;
+        }
+      }
+      watch.positions=new Map(hashes.map((h,i)=>[h,i]));
+      watch.view=view;
       watch.digest = digest;
       watch.tag = randomUUID();
     }
@@ -190,11 +222,37 @@ export class LanHost {
   }
 
   handle(op,payload,signal) {
+    if (op === 'registerWorkspace') {
+      const grant = this.pairing.peer;
+      const verify = ()=>{
+        if (signal.aborted || !this.pairing.connected || !grant?.register ||
+            !this.pairing.peer?.register || grant.association!==this.pairing.peer.association) deny();
+      };
+      verify();
+      const path = payload.body?.path;
+      if (!this.registerWorkspace || typeof path!=='string' || !path || path.length>4096 || path.includes('\0') ||
+          path.startsWith('\\\\') || path.startsWith('//')) deny();
+      return this.registerWorkspace(path,verify);
+    }
     if (op === 'subscribe') {
       if (payload.body?.visible !== false) this.#require(this.hub.sessions.get(payload.key) ?? deny());
       return this.#subscribe(payload.stream,payload.key,payload.body?.visible);
     }
-    return this.scheduler.withSignal(signal,()=>this.#execute(op,payload,signal));
+    const run=()=>this.scheduler.withSignal(signal,()=>this.#execute(op,payload,signal));
+    if (!ordered.has(op)) return run();
+    const entry=this.hub.sessions.get(payload.key);
+    if (!entry) return Promise.reject(lanError('stale_binding'));
+    const queue=operations.get(entry)??{ready:Promise.resolve(),pending:0};
+    if (queue.pending>=32) return Promise.reject(lanError('backpressure'));
+    operations.set(entry,queue);
+    queue.pending++;
+    const result=queue.ready.then(()=>{
+      if (signal.aborted || this.hub.sessions.get(payload.key)!==entry) throw lanError('stale_binding');
+      return run();
+    });
+    const done=()=>{ if (!--queue.pending) operations.delete(entry); };
+    queue.ready=result.then(done,done);
+    return result;
   }
 
   async #execute(op,{key,body,stream},signal) {
@@ -268,7 +326,7 @@ export class LanHost {
       }
       this.#echoes(result,association,key);
       if (op === 'snapshot' && client && this.#observers.get(stream) === watch) {
-        this.#window(watch,body.rowsTag,result.session);
+        this.#window(watch,body.rowsTag,result.session,body.allowRowsDelta===true);
       }
       return translateReceipt(result,id,remote);
     } catch (error) {

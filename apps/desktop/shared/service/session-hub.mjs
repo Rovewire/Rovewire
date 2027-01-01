@@ -9,6 +9,7 @@ import { navigationTitle, sessionActivity } from './session-activity.mjs';
 const fail = code => { throw Object.assign(Error(code), { code }); };
 // Raw opens expose the binding immediately. Workbench actions need the state
 // published together with history by the first successful refresh.
+const previewState = state => state?.truncated === true && state.head?.startsWith('history-preview-');
 const requireState = entry => entry.state ?? fail('session_busy');
 function unknownOutcome(requestId, cause) {
   const message = cause ? '已受理，请刷新核对' : '操作结果未知，请刷新核对';
@@ -692,7 +693,7 @@ export class SessionHub {
         throw error;
       }
     };
-    const state = await read('state.read', e.target);
+    let state = await read('state.read', e.target);
     if (state.capabilities.profile_epoch !== state.profile_epoch) fail('stale_revision');
     const features = enabled(state.capabilities);
     const running = state.state === 'busy';
@@ -707,15 +708,34 @@ export class SessionHub {
     // A resync can replace only the replay cursor. Defer user choices until
     // the same view, grant and head are confirmed. Never restore old data.
     let deferred;
-    const historyWindow = await readHistoryWindow({...e, features}, read, reason => {
+    const historyWindow = await readHistoryWindow({...e, features, preview:previewState(state)}, read, reason => {
       if (!current()) fail('stale_revision');
       const view = e.historyWindow?.view_id, intent = e.intent;
       this.#invalidateView(e);
       epoch = e.directoryEpoch;
       if (reason === 'resync' && view && intent)
         deferred = {view, intent, epoch:e.directoryEpoch, mode:e.mode};
+    }).catch(error=>{
+      if (error.code==='history_unavailable' && previewState(e.state) && current()) {
+        if (!e.previewFailed) {
+          this.#invalidateView(e);
+          epoch = e.directoryEpoch;
+          e.previewFailed = true;
+          this.hint(e);
+        }
+        return null;
+      }
+      throw error;
     });
     if (!current()) fail('stale_revision');
+    if (!historyWindow) return;
+    // A read can replace the provisional cursor with the canonical one.
+    // Fetch the new head before making the composer writable.
+    if (previewState(state) && historyWindow.view_id!==e.historyWindow?.view_id) {
+      const updated=await read('state.read',e.target);
+      if (updated.profile_epoch!==state.profile_epoch || updated.state!==state.state) fail('stale_revision');
+      state=updated;
+    }
     if (historyWindow.resync_required) {
       this.#invalidateView(e);
       fail('stale_cursor');
@@ -757,7 +777,7 @@ export class SessionHub {
     }
     if (e.historyWindow && historyWindow.cut !== e.historyWindow.cut &&
         historyWindow.view_id === e.historyWindow.view_id && historyWindow.records.length) this.#activity(e);
-    Object.assign(e, {state, features, running, historyWindow, generation:e.generation+1,
+    Object.assign(e, {state, features, running, historyWindow, previewFailed:false, generation:e.generation+1,
       forkedFrom:state.forked_from ?? e.forkedFrom ?? null,
       imageInputDisabled, content, attachmentPolicy:attachmentPolicy({...state.capabilities, content})});
     this.completions?.observe(e);
@@ -841,7 +861,8 @@ export class SessionHub {
       summary:s.pending_interactions_summary, pendingKinds:s.pending_interactions_summary.kinds, pending:e.pending,
       ...(e.intent && {pendingSettings:structuredClone(e.intent.settings)}),
       notice:e.intent ? '待下次发送生效' : e.notice, commands:[], telemetry:{recent:[]},
-      rows, cut:h.cut, next:h.next, hasMore:h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
+      ...(previewState(s) && {historyPreview:e.previewFailed ? 'failed':'checking'}),
+      rows, cut:h.cut, next:previewState(s) ? null:h.next, hasMore:!previewState(s) && h.has_more, live:{epoch:e.live?.epoch, after:e.live?.after},
       drafts:blocks.filter(b => !b.tool), liveTools:blocks.filter(b => b.tool).map(b => toolRow(b, allowed)),
     };
   }
@@ -962,10 +983,23 @@ export class SessionHub {
       ...(action === 'edit' && {content:[{type:'text',id:'text',text}]})}, requestId, {queue_revision:queueRevision,
         ...(action==='steer' && {turn_id:controls.turn_id,attempt_id:controls.active_attempt_id})});
   }
-  respondInteraction(key, {interactionId, revision, requestId, ...answer}) {
+  async respondInteraction(key, {interactionId, revision, requestId, ...answer}) {
     const e = this.requireSession(key);
-    return this.write(e, 'interaction.respond', {interaction_id:interactionId, revision, answer,
-      ...(e.claim && {claim_id:e.claim})}, requestId, {interaction_revision:revision});
+    const token=JSON.stringify([e.state?.profile_epoch,interactionId,revision]);
+    const answers=e.answered??=new Map();
+    if (answers.has(token)) fail('stale_revision');
+    answers.set(token,requestId);
+    try {
+      const result=await this.write(e, 'interaction.respond', {interaction_id:interactionId, revision, answer,
+        ...(e.claim && {claim_id:e.claim})}, requestId, {interaction_revision:revision});
+      if (answers.size>256) answers.delete(answers.keys().next().value);
+      return result;
+    } catch (error) {
+      // A lost receipt requires lookup. A definite refusal permits a
+      // corrected answer while the owner still exposes this revision.
+      if (error.code!=='outcome_unknown' && error.effect!=='unknown') answers.delete(token);
+      throw error;
+    }
   }
   async inputCandidates(key, {kind, query, page}) {
     const e = this.requireSession(key);
@@ -1382,7 +1416,7 @@ export class SessionHub {
       const remaining = backoff - (Date.now()-start);
       if (remaining > 0 && !signal.aborted)
         await this.#waitForLive(e,signal,until => delay(remaining, null, {signal:until})).catch(() => {});
-      backoff = Math.min(5000, backoff * 2);
+      backoff = Math.min(previewState(e.state) ? 600 : 5000, backoff * 2);
     }
   }
   close() {

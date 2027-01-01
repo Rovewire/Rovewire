@@ -64,6 +64,27 @@ test('host versions follow the installed CLI package including prerelease identi
 });
 
 import { validatePi } from './paths.mjs';
+test('Pi selects the matching package and CLI layout across releases',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'rw-pi-package-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const entry=join(root,'dist','index.js');
+  const cli=join(root,'dist','bundle','cli.js');
+  await mkdir(join(root,'dist','bundle'),{recursive:true});
+  await writeFile(entry,'');
+  await writeFile(cli,'');
+  const save=(version,bin='dist/bundle/cli.js')=>writeFile(join(root,'package.json'),
+    JSON.stringify({name:'@earendil-works/pi-coding-agent',version,bin:{pi:bin}}));
+  for(const version of ['1.10.0','0.45.3','9.11.2-rc.1+local']) {
+    await save(version);
+    assert.equal(validatePi(entry),entry);
+    assert.equal(validatePi(cli),cli);
+  }
+  await save('9.11.2','dist/unrelated.js');
+  assert.throws(()=>validatePi(entry),{code:'invalid_host_binary'});
+  await save('invalid');
+  assert.throws(()=>validatePi(cli),{code:'invalid_host_binary'});
+});
+
 test('an unrelated pi cannot serve as a coding agent', async t => {
   const root = await mkdtemp(join(tmpdir(),'rw-impostor-'));
   t.after(() => rm(root,{recursive:true,force:true}));
