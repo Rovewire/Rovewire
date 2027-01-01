@@ -478,8 +478,13 @@ test('non-neighbours see only signed summaries until opening an exact remote con
       const action=(action,data)=>app.pairing.action({action,revision:app.pairing.revision,...data},client);
       nodes.push({...f,app,client,action,id:profile.local.id});
     }
-    for (const d of nodes) d.app.pairing.start();
+    // Join after the other devices have exchanged their initial directories.
+    // No further conversation activity should be needed to fill the catalog.
     const first=nodes[0], p=first.app.pairing;
+    for (const d of nodes.slice(1)) d.app.pairing.start();
+    assert.ok(await waitFor(()=>nodes.slice(1).every(d=>
+      [...d.app.pairing.slots.values()].filter(s=>s.lastFrame).length===3),12000),'initial directories');
+    p.start();
     const catalog=async()=>(await first.app.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
       ()=>({hosts:{},sessions:[],workspaces:[]}))).sessions;
     assert.ok(await waitFor(async()=>(await catalog()).filter(s=>s.dial).length===2,12000),'relayed catalogs');

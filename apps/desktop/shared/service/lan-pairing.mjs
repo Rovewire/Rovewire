@@ -620,7 +620,10 @@ export class LanPairing {
     s.lastFrame=signed;
     this.#relay(signed,entry.id);
     if (s.active || s.state.state==='paused') return;
-    if (time>=(s.lastSeen??0)) { s.lastSeen=time; s.available=true; }
+    if (time>=(s.lastSeen??0)) {
+      s.lastSeen=time;
+      this.#availability(s,true);
+    }
     const same=s.summary?.raw===payload;
     s.summary={...data,raw:payload};
     const remote=this.group.links[device]?.remote;
@@ -666,6 +669,16 @@ export class LanPairing {
     }
   }
 
+  #availability(slot,online) {
+    const changed=slot.available!==online;
+    slot.available=online;
+    // A late joiner can miss the initial directory before its ring links
+    // exist. Only the owner can sign a fresh overview under current grants.
+    // Reply once on arrival, never on a steady heartbeat or a direct link.
+    if (changed && online && !slot.active && slot.state.state!=='paused' && this.settings.serve)
+      this.refreshSummary?.(true);
+  }
+
   #presence(frame,from) {
     const s = this.slots.get(frame.device);
     if (!s || frame.network!==this.group.id || frame.time<=s.lastSeen ||
@@ -673,7 +686,7 @@ export class LanPairing {
         !verifyPresence(frame,this.now())) return;
     const previous = s.available;
     s.lastSeen = frame.time;
-    s.available = frame.online;
+    this.#availability(s,frame.online);
     // Forward only the fields covered by the original signature.
     const {network,device,ticket,time,online,signature}=frame;
     this.#relay({t:'presence',network,device,ticket,time,online,signature},from);
