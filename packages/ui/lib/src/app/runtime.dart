@@ -84,7 +84,17 @@ class WorkbenchRuntime {
   }
 
   void _update() {
-    if (!_closed) catalog.value = _project();
+    if (!_closed) {
+      final networks = objects(object(directory.status['lan'])['networks']);
+      if (networks.isNotEmpty) {
+        final current = networks.first;
+        preferences.activate(
+          string(current['id']),
+          origins: strings(current['origins']),
+        );
+      }
+      catalog.value = _project();
+    }
   }
 
   CatalogData _project() {
@@ -182,6 +192,12 @@ class WorkbenchRuntime {
         ? const {
             'accept',
             'grants',
+            'permissions',
+            'switch',
+            'merge',
+            'registerWorkspace',
+            'clear',
+            'danger',
             'retry',
             'disconnect',
             'unpair',
@@ -192,7 +208,9 @@ class WorkbenchRuntime {
       if (_closed) throw const ClientFailure('changed');
       if (flow != null &&
           flow == _pairingFlow &&
-          (action == 'cancel' || reply['peer'] != null)) {
+          (action == 'cancel' ||
+              action == 'accept' ||
+              reply['peer'] != null && reply['networks'] == null)) {
         _pairingFlow = null;
       }
       return reply;

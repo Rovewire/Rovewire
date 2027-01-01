@@ -53,7 +53,12 @@ class ComposerData {
     ]);
     readOnly = session['mode'] != 'continue';
     locked = session['occupancy'] == 'external_locked';
-    writable = !readOnly && !locked && session['offline'] != true;
+    historyPreview = string(session['historyPreview']);
+    writable =
+        !readOnly &&
+        !locked &&
+        historyPreview.isEmpty &&
+        session['offline'] != true;
     running = session['running'] == true;
     host = string(session['host']);
     attempt = string(
@@ -255,6 +260,7 @@ class ComposerData {
   }
 
   late final String binding,
+      historyPreview,
       host,
       attempt,
       turn,

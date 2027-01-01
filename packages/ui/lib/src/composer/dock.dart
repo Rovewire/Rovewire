@@ -557,6 +557,14 @@ class _ComposerDockState extends State<ComposerDock> {
       :short,
       :viewHeight,
     ) = layout;
+    if (data.historyPreview.isNotEmpty) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(gutter, 8, gutter, inset + 8),
+        child: data.historyPreview == 'failed'
+            ? const ComposerMessage('历史核对失败，请重新打开对话。', warning: true)
+            : const ComposerMessage('已显示最近的消息，正在核对完整历史…'),
+      );
+    }
     final lineHeight =
         MediaQuery.textScalerOf(
           context,

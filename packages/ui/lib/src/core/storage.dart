@@ -77,18 +77,67 @@ class ClientPreferences extends ValueNotifier<Json> {
   static const slot = 'preferences-v1';
   Future<void> load() async {
     try {
-      value = await records.read(slot);
+      final saved = await records.read(slot);
+      _network = string(saved['activeNetwork']);
+      _activeOrigins = strings(saved['activeOrigins']);
+      _profiles = object(saved['networkPreferences']);
+      value = _network.isEmpty ? saved : object(_profiles[_network]);
     } on ClientFailure {
       value = const {};
     }
   }
 
+  String _network = '';
+  Json _profiles = {};
+  void activate(String network, {List<String> origins = const []}) {
+    if (network.isEmpty || network == _network) return;
+    final old = _network;
+    final inherit =
+        _profiles.isEmpty ||
+        origins.contains(old) ||
+        (_activeOrigins.isNotEmpty && _activeOrigins.every(origins.contains));
+    _activeOrigins = origins;
+    final selected = inherit ? value : object(_profiles[network]);
+    _network = network;
+    _profiles = {..._profiles, network: selected};
+    value = selected;
+    // Persist even when the user makes no edits on the new network.
+    // Otherwise a restart could apply the last network's appearance.
+    _writes = _writes
+        .then(
+          (_) => records.save(slot, {
+            'activeNetwork': _network,
+            'networkPreferences': _profiles,
+            'activeOrigins': _activeOrigins,
+          }),
+        )
+        .catchError((Object e) {});
+  }
+
+  List<String> _activeOrigins = const [];
+
   Future<void> _writes = Future.value();
   Future<void> update(Json change) {
+    final network = _network;
     final next = _writes.then((_) async {
-      final proposed = {...value, ...change};
-      await records.save(slot, proposed);
-      value = proposed;
+      final scoped = network.isNotEmpty;
+      final proposed = {
+        ...(scoped ? object(_profiles[network]) : value),
+        ...change,
+      };
+      final profiles = {..._profiles, network: proposed};
+      await records.save(
+        slot,
+        scoped
+            ? {
+                'activeNetwork': _network,
+                'networkPreferences': profiles,
+                'activeOrigins': _activeOrigins,
+              }
+            : proposed,
+      );
+      if (scoped) _profiles = {..._profiles, network: proposed};
+      if (_network == network) value = proposed;
     });
     _writes = next.catchError((Object e) {});
     return next;

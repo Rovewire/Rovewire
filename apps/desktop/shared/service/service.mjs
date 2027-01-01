@@ -119,6 +119,10 @@ function startLan(options) {
     lan = new LanDesktop({
       root, gateway, hub, mounts, workspaceAccess, scheduler, ...options,
       inventoryReady:()=>state.startupFailed || (state.ready && !restoringHosts),
+      registerWorkspace:(path,verify)=>{
+        if (!manager || !state.ready || closing) throw lanError('workspace_unavailable');
+        return manager.workspace(null,null,false,{path,verify});
+      },
       deliver:(meta,bytes)=>deliver(fileLink(transport),meta,bytes),
       readFile:id=>readDelivery(fileLink(transport),id),
       exchange:(input,verify)=>{

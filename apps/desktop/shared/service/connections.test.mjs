@@ -387,6 +387,31 @@ function managedFixture(t,agents=additional,hub) {
   return Object.assign(fixture,{manager,act:(action,id)=>manager.action({action,id})});
 }
 
+test('remote registration checks a real directory, publishes one grant and rejects a replacement',async t=>{
+  const f=managedFixture(t,['kilo']);
+  const {manager,act,grants}=f;
+  const path=join(f.dir,'remote project');
+  mkdirSync(path);
+  await manager.scan();
+  await act('connect','kilo-1');
+  const register=verify=>manager.workspace(null,null,false,{path,verify});
+  await assert.rejects(register(()=>{throw Object.assign(Error(),{code:'grant_denied'});}),{code:'grant_denied'});
+  assert.deepEqual(grants.get('kilo'),[]);
+  assert.equal(manager.directories.length,0);
+  const {workspaceId}=await register(()=>{});
+  assert.equal((await register(()=>{})).workspaceId,workspaceId);
+  assert.deepEqual(grants.get('kilo').map(item=>item.workspace_id),[workspaceId]);
+  assert.equal(f.invocations.some(({method})=>method==='picker.workspace'),false);
+  const original=manager.directories[0].identity;
+  renameSync(path,join(f.dir,'previous'));
+  mkdirSync(path);
+  await assert.rejects(register(()=>{}),{code:'workspace_unavailable'});
+  assert.equal(manager.directories[0].identity,original);
+  await manager.refreshDirectories();
+  assert.deepEqual(grants.get('kilo'),[]);
+  assert.equal(settings().directories[0]?.identity,original);
+});
+
 for (const drained of [false,true]) {
   test('lost drain and status replies preserve the committed generation (drained='+drained+')',async t=>{
     const f=managedFixture(t,['kilo']);

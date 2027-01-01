@@ -1205,7 +1205,7 @@ export class ManagedConnections {
     const failed=(await Promise.allSettled(updates.values())).find(r=>r.status==='rejected');
     if(failed)throw failed.reason;
   }
-  async workspace(agent,removeId,sync=false) {
+  async workspace(agent,removeId,sync=false,remote) {
     if (this.revoking || (removeId && (this.jobs.size || this.updating)) ||
         (agent ? this.jobs.has(agent) : this.updating)) throw problem('session_busy');
     if (agent&&this.live.get(agent)?.state!=='connected') throw problem('invalid_request');
@@ -1215,10 +1215,11 @@ export class ManagedConnections {
     this.changed();
     try{
       const roots=removeId?[]:sync?await this.inventory(agent):
-        [await pickedDirectory((await this.desktop.invoke('picker.workspace')).path)];
+        [await pickedDirectory(remote ? remote.path : (await this.desktop.invoke('picker.workspace')).path)];
       const changes=await this.availability(removeId,false,sync?undefined:roots[0]);
       // Rebase after the potentially slow inventory/picker and volume checks.
       // No await between reading and persisting concurrent imports.
+      remote?.verify();
       const previous=this.directories;
       let items=this.observedDirectories(changes),workspaceId;
       if(removeId){
@@ -1233,6 +1234,7 @@ export class ManagedConnections {
           if(entry&&!entry.offline)workspaceId=entry.workspace_id;
           if(entry||existing||pin.path.startsWith('\\\\'))continue;
         }
+        if(remote && existing && existing!==entry) throw problem('workspace_unavailable');
         if(existing&&existing!==entry)items=items.filter(d=>d!==existing);
         // A gateway generation retains its ID-to-root bindings even after
         // withdrawal. Moving the same folder needs a fresh binding too.

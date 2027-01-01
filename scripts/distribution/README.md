@@ -366,3 +366,25 @@ Adapter version pairings:
    configured. The workflow creates a draft `v<release_version>` release,
    checks its asset list, release body and both downloaded installers, and only then
    makes it public.
+
+## Inspect a desktop window from a dry run
+
+On a Windows machine matching the job architecture, download and unpack
+the `window-test-<arch>-<version>` workflow artifact within seven days.
+Use only a trusted build. A paired dry run can contain a disposable adapter
+verification key. The bundle is for local testing and is excluded from
+release assets.
+
+Open PowerShell in the extracted folder. Use a fresh destination for the
+inner archive. For ARM64, replace `x64` with `arm64`.
+
+```powershell
+Expand-Archive ./Rovewire-windows-x64.zip -DestinationPath ./stage
+$env:ROVEWIRE_TEST_STAGE = (Resolve-Path ./stage).Path
+./RovewireWindowTest.exe --ignored --exact native::tests::staged_window --nocapture
+```
+
+The test launcher starts the packaged window and service with a temporary
+profile. Exit through Settings so that the launcher can check startup and
+shutdown, then remove the temporary profile. Starting the inner
+`Rovewire.exe` directly would select the ordinary user profile.

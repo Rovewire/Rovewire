@@ -51,6 +51,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _panelGroup = Object();
   final _opening = ValueNotifier<({int selection, bool holding})?>(null);
   Timer? _handoff;
+  Json? _recent;
+  int _recentAction = 0;
   bool _narrow = false,
       _more = false,
       _list = true,
@@ -487,6 +489,69 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         ),
         onBack: _closeMore,
         onExpand: !sidebar && !desktop && !_narrow ? _backToList : null,
+      );
+    }
+    final recent = _recent;
+    if (recent != null &&
+        _recentAction == _action &&
+        recent['revision'] == object(directory.status['lan'])['revision'] &&
+        (s.selecting || recent['offline'] == true)) {
+      final rows = objects(recent['rows']);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              RwIconButton(
+                icon: LucideIcons.arrowLeft,
+                tooltip: '返回',
+                onPressed: () {
+                  _modify(() {
+                    _recent = null;
+                    _list = true;
+                  });
+                },
+              ),
+              Expanded(
+                child: Text(
+                  string(recent['title'], '近期对话'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          Expanded(
+            child: ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.all(20),
+              itemCount: rows.length,
+              itemBuilder: (_, i) {
+                final row = rows[rows.length - i - 1];
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        row['kind'] == 'user' ? '你' : 'Agent',
+                        style: TextStyle(color: context.rw.secondary),
+                      ),
+                      SelectableText(string(row['text'])),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(
+              recent['offline'] == true ? '无法获取最新历史' : '数据同步中',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
       );
     }
     final active = s.current;

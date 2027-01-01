@@ -191,15 +191,28 @@ class ControllerChannel implements WorkbenchChannel {
     Endpoint.connections ||
     Endpoint.workspaces ||
     Endpoint.pickWorkspace => false,
-    Endpoint.pairing => const {
-      'discover',
-      'inspect',
-      'join',
-      'cancel',
-      'retry',
-      'disconnect',
-      'unpair',
-    }.contains(request.body['action']),
+    Endpoint.pairing =>
+      const {
+            'discover',
+            'inspect',
+            'join',
+            'confirm',
+            'storage',
+            'recent',
+            'clear',
+            'tasks',
+            'switch',
+            'merge',
+            'registerWorkspace',
+            'cancel',
+            'direct',
+            'retry',
+            'disconnect',
+            'unpair',
+          }.contains(request.body['action']) ||
+          request.body['action'] == 'permissions' &&
+              request.body['serve'] == false &&
+              request.body['mode'] == 'none',
     Endpoint.create || Endpoint.bind => _remote(request.body['host']),
     Endpoint.session => _remote(request.key),
     Endpoint.subscribe => _remote(request.body['binding_id']),

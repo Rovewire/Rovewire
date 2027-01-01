@@ -170,6 +170,21 @@ fn lookup_cannot_report_a_different_nested_receipt() {
 }
 
 #[test]
+fn anchored_history_still_requires_contiguous_rows_and_an_exact_cut() {
+    let n = 1u64 << 48;
+    let mut x = request(
+        "history.page",
+        json!({"view_id":"v","through":n.to_string(),"before":n.to_string(),"limit":1}),
+    );
+    let mut row = event(1);
+    row["cursor"] = json!((n - 1).to_string());
+    let page=x.reply(Ok(json!({"cut":n.to_string(),"head":n.to_string(),"view_id":"v","records":[row],"has_more":false})));
+    assert!(x.matches(&page));
+    x.body["before"] = json!((n - 1).to_string());
+    assert!(!x.matches(&page));
+}
+
+#[test]
 fn history_uses_the_exclusive_before_and_original_cut() {
     let mut x = request(
         "history.page",

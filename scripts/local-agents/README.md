@@ -157,3 +157,25 @@ Build the matching Gateway with the `workspace-plan` command and the correspondi
 Enter an absolute path and choose **添加或新建目录** to add an explicit workbench directory. Its parent must already exist. Choose the directory and then an Agent to start a conversation. Explicit roots can be mounted by all eligible local installations. The core canonicalizes directory paths, groups aliases and keeps native IDs scoped by installation. Discovery alone grants no access to another installation. A missing drive or unavailable plugin is skipped at startup. Changes made while sessions are attached are saved for the next workbench start to avoid stopping the current conversation.
 
 For the isolated Codex shared-server test only, the installation accepts `shared_endpoint` pointing to the bridge's private descriptor. Enable `register_projects` to reuse or create a project on new thread creation. During a Codex turn, press Enter to guide the current turn or Ctrl+Enter (⌘Enter) to queue text for the next turn. The queue shortcut requires an active turn. The menu offers the same choices. A stale submission preserves the draft. Existing private desktop launches cannot acquire a shared endpoint retroactively. A standalone installation cannot steer a turn held by another private server.
+
+## Check large histories over loopback
+
+Run `node --test scripts/local-agents/lan-session.test.mjs` from this
+repository's root. Set `ROVEWIRE_GATEWAY_BIN` to the Gateway executable
+and `ROVEWIRE_COMMON` to the built adapter common package directory
+containing `dist`. To include the on-disk transcript test, also set
+`ROVEWIRE_CLAUDE_HOST` to the absolute path to the built Claude Code
+connector's `dist/host.js`. Use a compatible build of the common package.
+
+The test creates two temporary desktop profiles and a synthetic JSONL
+file. It measures time to the first visible rows and the verified view
+separately. A provisional tail must remain read-only and out of the offline
+cache. After verification the test pages back, disconnects and reads the
+cache. It appends two messages, reconnects and measures the incremental
+refresh. It then rewrites a record halfway through the file and appends
+two more messages in the same interval. The old view must be replaced and
+the rewritten record must appear at its original position. No agent executable or account is required.
+The file defaults to 18 MiB. With sufficient temporary space, set
+`ROVEWIRE_HISTORY_STRESS_MIB=1024` to exercise a 1 GiB transcript. The
+reported page sizes measure serialized display rows before transport
+framing. The cache size measures the file on the controller.

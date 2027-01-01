@@ -7,6 +7,7 @@ import '../design/components.dart';
 import 'actions.dart';
 import 'controls.dart';
 import 'pairing_controls.dart';
+import 'network_controls.dart';
 import 'pairing_data.dart';
 import 'settings_data.dart';
 
@@ -83,6 +84,9 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
     final identity =
         old.data.instance != widget.data.instance ||
         previous.local.id != lan.local.id ||
+        previous.peers.length != lan.peers.length ||
+        previous.networks.firstOrNull?['id'] !=
+            lan.networks.firstOrNull?['id'] ||
         before?.id != peer?.id ||
         before?.role != peer?.role ||
         old.data.online != widget.data.online;
@@ -94,7 +98,7 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
         );
     if (identity || changed) {
       final editing = _options != null || _request == 'inspect';
-      _reset(cancel: peer == null);
+      _reset(cancel: lan.multi || peer == null);
       if (!identity && editing) _notice = '授权已变更，请重新打开「调整授权」。';
     }
     if (previous.error != lan.error) _notice = '';
@@ -133,7 +137,7 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
   }
 
   void _start(String action) {
-    if (blocked || peer != null || _syncing) return;
+    if (blocked || (peer != null && !lan.multi) || _syncing) return;
     if (_flow != null) {
       setState(_reset);
       return;
@@ -150,7 +154,9 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
   void _schedule() {
     _tick?.cancel();
     if (blocked) return;
-    final deadline = peer?.state == 'retrying' ? peer!.nextRetryAt : _expires;
+    final deadline = _expires <= 0 && peer?.state == 'retrying'
+        ? peer!.nextRetryAt
+        : _expires;
     final remaining = deadline - now;
     if (remaining <= 0) {
       if (_expires > 0) {
@@ -186,7 +192,12 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
       if (!mounted || ticket != _ticket || blocked) return;
       setState(() {
         if (result.local.id != lan.local.id) return _fail('invalid_identity');
-        if (result.peer != null) {
+        if (result.peer != null &&
+            (!result.multi ||
+                action == 'accept' ||
+                result.peers.length != lan.peers.length ||
+                result.networks.firstOrNull?['id'] !=
+                    lan.networks.firstOrNull?['id'])) {
           _reset(cancel: false);
           _syncing = true;
           _progress = '配对已完成，正在同步连接状态…';
@@ -258,10 +269,15 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
   }
 
   void _discovery(PairingReply result) {
+    if (result.error.isNotEmpty) return _fail(result.error);
     _reply = result;
     if (_joining != null) {
       if (result.joining.isNotEmpty && result.joining != _joining!.id)
         return _fail('invalid_identity');
+      if (result.review['networkId'] != null) {
+        _progress = '请核对新连接的设备与网络。';
+        return;
+      }
       _progress = '已发送配对请求，正在等待 ${_joining!.name} 确认。';
       return;
     }
@@ -298,10 +314,14 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
       _reply = null;
       _progress = '正在连接 ${device.name}…';
     });
-    await _send('join', {'id': device.id, 'code': code});
+    await _send('join', {
+      'id': device.id,
+      'code': code,
+      if (lan.multi) 'review': true,
+    });
   }
 
-  void _respond(PairingReply reply, bool accept) {
+  void _respond(PairingReply reply, bool accept, [Json? permissions]) {
     if (_reply != reply || reply.pending == null || blocked || _expires <= now)
       return;
     final ids = _selected.toList();
@@ -317,6 +337,8 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
       'id': reply.pending!.id,
       'approvalId': reply.approvalId,
       if (accept) 'workspaces': ids,
+      if (permissions != null) 'permissions': permissions,
+      if (accept && reply.merge.isNotEmpty) 'merge': reply.merge,
     });
   }
 
@@ -411,18 +433,33 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SettingRow(pending.name, pending.detail, Detail('请在 $time 内确认')),
-          GrantPicker(reply.workspaces ?? const [], _selected, _toggle),
+          if (reply.multi) ...[
+            Detail(
+              '新成员可访问本网络已共享项目的已有和后续对话，也能移除其他成员。${lan.networks.isEmpty ? '' : networkLabel(lan.networks.first)}',
+            ),
+            if (reply.merge.isNotEmpty) const Detail(mergeWarning, error: true),
+            PermissionEditor(
+              key: ValueKey(reply.approvalId),
+              initial: lan.permissions,
+              choices: reply.workspaces ?? const [],
+              canHost: widget.data.management != null,
+              label: reply.merge.isEmpty ? '确认配对' : '确认配对并整合',
+              onSave: (value, _) => _respond(reply, true, value),
+            ),
+          ] else
+            GrantPicker(reply.workspaces ?? const [], _selected, _toggle),
           Wrap(
             spacing: 8,
             runSpacing: 6,
             alignment: WrapAlignment.end,
             children: [
               RwButton(label: '拒绝', onPressed: () => _respond(reply, false)),
-              RwButton(
-                label: '确认配对',
-                primary: true,
-                onPressed: () => _respond(reply, true),
-              ),
+              if (!reply.multi)
+                RwButton(
+                  label: '确认配对',
+                  primary: true,
+                  onPressed: () => _respond(reply, true),
+                ),
             ],
           ),
         ],
@@ -497,6 +534,32 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
       ),
       if ((finding || _syncing) && _progress.isNotEmpty)
         Detail(_progress, live: true),
+      if (finding &&
+          _joining != null &&
+          _reply?.review['networkId'] != null) ...[
+        SettingRow(_joining!.name, _joining!.detail, null),
+        Detail(
+          '加入 ${networkLabel({'name': _reply!.review['nameOfNetwork'], 'id': _reply!.review['networkId']})}。当前网络内的所有成员都能访问你选择共享的内容。',
+        ),
+        PermissionEditor(
+          key: ValueKey(_reply!.review['networkId']),
+          initial: const {},
+          choices: _reply!.workspaces ?? const [],
+          canHost: widget.data.management != null,
+          allowMerge: lan.networks.isNotEmpty,
+          label: '确认加入',
+          onSave: (value, merge) {
+            final review = _reply!.review;
+            setState(() => _reply = null);
+            _send('confirm', {
+              'id': review['id'],
+              'networkId': review['networkId'],
+              'permissions': value,
+              'merge': merge,
+            });
+          },
+        ),
+      ],
       if (finding && _joining == null)
         for (final d in _reply?.discovered ?? const <Device>[])
           SettingRow(
@@ -628,9 +691,18 @@ class _PairingPaneState extends State<PairingPane> with WidgetsBindingObserver {
           ),
         ),
         if (message.isNotEmpty) Detail(message, error: true, live: true),
+        if (lan.multi && lan.networks.isNotEmpty)
+          NetworkControls(
+            key: ValueKey(lan.revision),
+            data: widget.data,
+            onAction: widget.onAction,
+            disabled: blocked || _flow != null,
+          ),
         Section(
           group.key,
-          peer == null ? _setup(group.value) : _paired(group.value, peer!),
+          peer == null || lan.multi
+              ? _setup(group.value)
+              : _paired(group.value, peer!),
         ),
       ],
     );

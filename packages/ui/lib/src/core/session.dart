@@ -497,7 +497,12 @@ class SessionController extends ChangeNotifier {
     final local = next.target.localKey(directory.status);
     late final EditorRecord record;
     await Future.wait<void>([
-      editors.open(local).then<void>((value) => record = value),
+      editors
+          .openWithSources(
+            local,
+            next.target.mergedDrafts(directory.status, next.value),
+          )
+          .then<void>((value) => record = value),
       journal.load(local),
       if (!subscriptions.owns(next.key)) _watch(version, next.target),
     ], eagerError: true);

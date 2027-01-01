@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {newGroup,policy} from './lan-networks.mjs';
 import { LanChannel } from './lan-channel.mjs';
 import { LanDesktop } from './lan-desktop.mjs';
 import { LanHost } from './lan-host.mjs';
+import { SessionHub } from './session-hub.mjs';
 import { LanIndex } from './lan-index.mjs';
 import { deviceProfile, lanError } from './lan-trust.mjs';
 import { waitFor } from './wait-for.mjs';
@@ -108,6 +110,103 @@ test('host constrains every request, denies unshared bindings, and rechecks the 
   assert.equal(f.receipts.size,0);
 });
 
+test('two controllers enter owner admission in receive order and answer a pending revision only once',async()=>{
+  const {hub,options}=fixture();
+  const connect=()=>{
+    const pairing={connected:true,peer:{role:'host',association:randomUUID(),workspaces:[]}};
+    const host=new LanHost({...options,pairing});
+    pairing.peer.workspaces=host.choices().filter(w=>w.name==='work');
+    return (op,body)=>host.handle(op,{key,body:{...body,requestId:randomUUID()}},new AbortController().signal);
+  };
+  const a=connect(),b=connect(),entered=Promise.withResolvers(),resume=Promise.withResolvers();
+  const received=[];
+  hub.submitMessage=async (id,input)=>{
+    received.push([input.text,input.mode]);
+    if (input.text==='A') {
+      entered.resolve();
+      await resume.promise;
+    }
+    return {status:'ok'};
+  };
+  const first=a('submit',{mode:'queue',text:'A',cursor:100});
+  await entered.promise;
+  const second=b('submit',{mode:'steer',text:'B',cursor:1});
+  const third=a('submit',{mode:'queue',text:'C',cursor:2});
+  assert.deepEqual(received,[['A','queue']]);
+  resume.resolve();
+  await Promise.all([first,second,third]);
+  assert.deepEqual(received,[['A','queue'],['B','steer'],['C','queue']]);
+  hub.requireSession=id=>hub.sessions.get(id);
+  hub.respondInteraction=SessionHub.prototype.respondInteraction;
+  const writes=[];
+  hub.write=async (e,op,input)=>{
+    writes.push(input.revision);
+    if (input.answer.invalid) throw lanError('invalid_request');
+    if (input.answer.lost) throw lanError('outcome_unknown');
+    return {status:'ok'};
+  };
+  const answer={interactionId:'approval',revision:1};
+  const replies=await Promise.allSettled([a('respond',answer),b('respond',answer)]);
+  assert.equal(replies[0].status,'fulfilled');
+  assert.equal(replies[1].reason.code,'stale_revision');
+  await assert.rejects(a('respond',{...answer,revision:2,invalid:true}),{code:'invalid_request'});
+  await b('respond',{...answer,revision:2});
+  await assert.rejects(b('respond',{...answer,revision:3,lost:true}),{code:'outcome_unknown'});
+  await assert.rejects(a('respond',{...answer,revision:3}),{code:'stale_revision'});
+  assert.deepEqual(writes,[1,2,2,3]);
+});
+
+test('a catalog patch reuses only exact rows from the same authenticated window',async()=>{
+  const f = fixture();
+  const pairing = {connected:true,peer:{role:'host',association:randomUUID(),workspaces:[]}};
+  const host = new LanHost({...f.options,pairing});
+  pairing.peer.workspaces = host.choices().filter(w=>w.name==='work');
+  const request = base=>host.handle('catalog',{body:{
+    hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50,delta:true,base,
+  }},new AbortController().signal);
+  const first = await request();
+  assert.equal(first.sessions.length,1);
+  const second = await request(first.tag);
+  assert.deepEqual(second.patch,[0]);
+  assert.equal(second.sessions,undefined);
+  const read = f.hub.catalog;
+  f.hub.catalog = async q=>{
+    const data = await read(q);
+    data.sessions.unshift({...data.sessions[0],title:'Changed',running:true});
+    return data;
+  };
+  const third = await request(second.tag);
+  assert.equal(third.patch[0].running,true);
+  assert.equal(third.patch[1],0);
+  assert.equal((await request(first.tag)).sessions.length,2);
+  host.reset();
+  assert.equal((await request(third.tag)).sessions.length,2);
+});
+
+test('remote workspace registration needs separate consent through the final directory check',async()=>{
+  const f = fixture(), changes = [];
+  const pairing = {connected:true,peer:{role:'host',association:randomUUID(),workspaces:[]}};
+  const found = Promise.withResolvers();
+  const host = new LanHost({...f.options,pairing,registerWorkspace:async(path,verify)=>{
+    await found.promise;
+    verify();
+    changes.push(path);
+    return {workspaceId:'new'};
+  }});
+  const register = async path=>host.handle('registerWorkspace',{body:{path}},new AbortController().signal);
+  await assert.rejects(register('/server/work'),{code:'grant_denied'});
+  pairing.peer.register = true;
+  await assert.rejects(register('//other/dir'),{code:'grant_denied'});
+  const pending = register('/server/work');
+  pairing.peer = {...pairing.peer,register:false};
+  found.resolve();
+  await assert.rejects(pending,{code:'grant_denied'});
+  assert.deepEqual(changes,[]);
+  pairing.peer.register = true;
+  assert.deepEqual(await register('/server/work'),{workspaceId:'new'});
+  assert.deepEqual(changes,['/server/work']);
+});
+
 test('history checks the advertised view before reading and accepts legacy requests without a view',async()=>{
   const f = fixture();
   const pairing = {connected:true,peer:{role:'host',association:randomUUID(),workspaces:[]}};
@@ -150,11 +249,12 @@ async function measureSnapshots(t,h,c,call) {
   const rows = Array.from({length:50},(_,i)=>({cursor:String(i+1),kind:'assistant',text:'阅读记录'.repeat(64)}));
   rows[8] = {cursor:'9',kind:'tool',output:'log line\n'.repeat(2048)};
   Object.assign(h.session,{rows,cut:'50',hasMore:false,mode:'continue',epoch:'profile-a',viewId:'view-a'});
-  let bytes = 0;
+  let bytes = 0, patches=[];
   const restore = [h,c].map(({app})=>{
     const peer = app.pairing, send = peer.send;
     peer.send = function(frame) {
       if (frame.t === 'request' || frame.t === 'reply') bytes += Buffer.byteLength(JSON.stringify(frame));
+      if (frame.result?.session?.rowsDelta) patches.push(frame.result.session.rowsDelta.items);
       return send.call(this,frame);
     };
     return ()=>{ peer.send = send; };
@@ -191,6 +291,16 @@ async function measureSnapshots(t,h,c,call) {
     assert.ok(conditional.bytes < full.bytes / 4);
     const {rowsTag} = (await call('snapshot')).session;
     assert.ok(rowsTag);
+    assert.equal(patches.length,1);
+    assert.equal(patches[0].filter(Number.isInteger).length,49);
+    const incoming={cursor:'51',kind:'assistant',text:'new tail'};
+    h.session.rows=[...rows.slice(1),incoming];
+    h.session.cut='51';
+    const shifted=(await call('snapshot',{rowsTag})).session;
+    assert.deepEqual(shifted.rows,h.session.rows);
+    assert.deepEqual(patches.at(-1),[...Array.from({length:49},(_,i)=>i+1),incoming]);
+    h.session.rows=rows;
+    h.session.cut='50';
     h.session.epoch = 'profile-b';
     const rotated = (await call('snapshot',{rowsTag})).session;
     assert.notEqual(rotated.rowsTag,rowsTag);
@@ -234,7 +344,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.ok(await waitFor(async()=>(await h.action('inspect')).pending,7500));
     const {id,approvalId} = (await h.action('inspect')).pending;
     await h.action('accept',{id,approvalId,workspaces:[shared.id]});
-    assert.ok(await waitFor(()=>c.app.index.online,7500));
+    assert.ok(await waitFor(()=>c.app.index?.online,7500));
     const combined = c.hub.combineStatus(c.hub.localStatus());
     const remote = Object.values(combined.agents).find(row=>row.deviceId);
     assert.equal(combined.agents.pi.host,local.host);
@@ -300,7 +410,7 @@ test('two desktop services share only approved sessions, events, attachments and
     const offline = await catalog();
     assert.equal(offline.sessions[0].offline,true);
     assert.equal(offline.sessions[0].boundKey,binding);
-    const cache = readFileSync(join(c.dir,'config','lan-index.json'),'utf8');
+    const cache = readFileSync(c.app.index.file,'utf8');
     assert.ok(!cache.includes('native-id') && !cache.includes('Other project') && !cache.includes('boundKey'));
     const restored = new LanIndex(c.app.pairing,c.dir);
     assert.equal(restored.catalog(query).sessions[0].boundKey,undefined);
@@ -312,7 +422,7 @@ test('two desktop services share only approved sessions, events, attachments and
     assert.equal((await catalog()).sessions[0].boundKey,binding);
     ready = true;
     h.app.publish();
-    assert.ok(await waitFor(()=>c.app.index.online,7500));
+    assert.ok(await waitFor(()=>c.app.index?.online,7500));
     assert.equal(c.app.index.agents()[remote.host].deviceInstance,remote.deviceInstance);
     fileReady.resolve();
     await assert.rejects(send,{code:'grant_denied'});
@@ -334,10 +444,177 @@ test('two desktop services share only approved sessions, events, attachments and
     scan.resolve({hosts:{},sessions:[],workspaces:[]});
     assert.deepEqual((await pending).sessions,[]);
     assert.deepEqual((await catalog()).sessions,[]);
-    assert.ok(!readFileSync(join(c.dir,'config','lan-index.json'),'utf8').includes('Check repository'));
+    assert.ok(!readFileSync(c.app.index.file,'utf8').includes('Check repository'));
     assert.ok(![...h.hub.clients.values()].some(row=>row.notify));
     await assert.rejects(call('snapshot'),{code:'grant_denied'});
     await c.action('unpair',{revision:c.app.pairing.status().peer.revision});
     await c.app.subscribe(c.client,{binding_id:binding,visible:false});
     await assert.rejects(c.app.subscribe(c.client,{binding_id:binding,visible:true}),{code:'grant_denied'});
+  });
+
+test('non-neighbours see only signed summaries until opening an exact remote conversation',
+  {skip:!gateway,timeout:45000},async t=>{
+    const base=mkdtempSync(join(tmpdir(),'rw-summary-')),discoveryPort=randomInt(55510,56400);
+    const profiles=Array.from({length:5},(_,i)=>deviceProfile(join(base,String(i)),'PC'));
+    const group=newGroup(profiles[0].local);
+    for (const p of profiles.slice(1)) group.members.push({...p.local,ticket:randomUUID()});
+    const nodes=[],reads=[];
+    t.after(async()=>{
+      await Promise.all(nodes.map(d=>d.app.stop()));
+      rmSync(base,{recursive:true,force:true});
+    });
+    for (const [i,profile] of profiles.entries()) {
+      const root=join(base,String(i)),f=fixture(),client=randomUUID();
+      profile.init();
+      f.session.title='shared-'+i;
+      f.session.rows=[{kind:'assistant',text:'body-'+i}];
+      const choices=new LanHost(f.options).choices();
+      const settings=policy({workspaces:[choices.find(w=>w.name==='work').id]},choices);
+      profile.saveNetworks([{...structuredClone(group),settings}],null);
+      const read=f.hub.readSnapshot;
+      f.hub.readSnapshot=(...args)=>{ reads.push(i);return read(...args); };
+      const app=new LanDesktop({...f.options,root,profile,host:'127.0.0.1',gateway,discoveryPort});
+      f.hub.clients.set(client,{res:{}});
+      const action=(action,data)=>app.pairing.action({action,revision:app.pairing.revision,...data},client);
+      nodes.push({...f,app,client,action,id:profile.local.id});
+    }
+    // Join after the other devices have exchanged their initial directories.
+    // No further conversation activity should be needed to fill the catalog.
+    const first=nodes[0], p=first.app.pairing;
+    for (const d of nodes.slice(1)) d.app.pairing.start();
+    assert.ok(await waitFor(()=>nodes.slice(1).every(d=>
+      [...d.app.pairing.slots.values()].filter(s=>s.lastFrame).length===3),12000),'initial directories');
+    p.start();
+    const catalog=async()=>(await first.app.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
+      ()=>({hosts:{},sessions:[],workspaces:[]}))).sessions;
+    assert.ok(await waitFor(async()=>(await catalog()).filter(s=>s.dial).length===2,12000),'relayed catalogs');
+    const [target,other]=(await catalog()).filter(s=>s.dial);
+    const owner=nodes.find(d=>d.id===target.deviceId);
+    assert.equal(target.title,owner.session.title);
+    assert.doesNotMatch(JSON.stringify(target),/native-id|body-|boundKey|Other project/);
+    assert.deepEqual(reads,[]);
+    assert.equal(p.slots.get(owner.id).active,undefined);
+    await assert.rejects(first.action('direct',{id:owner.id,mark:'wrong'}),{code:'grant_denied'});
+    owner.session.title='updated over relay';
+    owner.hub.onActivity(owner.hub.sessions.get(key));
+    assert.ok(await waitFor(async()=>(await catalog()).some(s=>s.mark===target.mark&&s.deviceId===owner.id &&
+      s.title===owner.session.title),5500),'updated summary');
+    await first.action('direct',{id:owner.id,mark:target.mark});
+    const row=(await catalog()).find(s=>s.deviceId===owner.id && s.mark===target.mark);
+    assert.ok(row.boundKey && !row.dial);
+    assert.deepEqual(reads,[]);
+    const snapshot=await first.app.request('snapshot',row.boundKey,{},first.client);
+    assert.equal(snapshot.session.rows[0].text,owner.session.rows[0].text);
+    assert.deepEqual(reads,[nodes.indexOf(owner)]);
+    const hidden=nodes.find(d=>d.id===other.deviceId);
+    await hidden.action('permissions',{mode:'none'});
+    assert.ok(await waitFor(async()=>!(await catalog()).some(s=>s.deviceId===hidden.id),5000),'hidden on withdrawal');
+    await assert.rejects(first.action('direct',{id:hidden.id,mark:other.mark}),{code:'grant_denied'});
+  });
+
+// Keep the host, binding, native session, workspace and display names identical.
+// Only the authenticated profile and its scoped projection distinguish them.
+test('three independent gateways route both ways, reconnect and revoke one member',
+  {skip:!gateway,timeout:60000},async t=>{
+    const root = mkdtempSync(join(tmpdir(),'rw-network-'));
+    const discoveryPort = randomInt(52001,54000);
+    const devices = [];
+    t.after(async()=>{
+      await Promise.all(devices.map(d=>d.app.stop()));
+      rmSync(root,{recursive:true,force:true});
+    });
+    const start = (folder,connect=true)=>{
+      const dir = join(root,folder), profile = deviceProfile(dir,'Workstation');
+      const f = fixture(), client = randomUUID();
+      f.session.rows = [{cursor:'1',kind:'assistant',text:folder}];
+      const app = new LanDesktop({...f.options,root:dir,profile,host:'127.0.0.1',gateway,discoveryPort});
+      f.hub.clients.set(client,{res:{}});
+      const status = ()=>app.pairing.status();
+      const action = (action,input)=>app.pairing.action({action,revision:status().revision,...input},client);
+      const catalog = ()=>app.catalog({hostFilter:'',workspaceFilter:'',query:'',page:'',limit:50},
+        ()=>({hosts:{},sessions:[],workspaces:[]}));
+      const read = key=>app.request('snapshot',key,{},client);
+      const d = {...f,app,client,action,status,catalog,read,id:profile.local.id};
+      devices.push(d);
+      if (connect) app.pairing.start();
+      return d;
+    };
+    const until = async (predicate,label)=>assert.ok(await waitFor(predicate,8000),label);
+    const joinNetwork = async (a,b,flow)=>{
+      const {invite,workspaces} = await a.action('invite',{flow});
+      const permissions = {mode:'partial',workspaces:[workspaces.find(w=>w.name==='work').id]};
+      await b.action('discover',{flow});
+      await until(async()=>(await b.action('inspect')).discovered.some(d=>d.id===a.id),'discovery');
+      await b.action('join',{flow,id:a.id,code:invite.code,review:true});
+      await until(async()=>(await b.action('inspect')).joining?.networkId,'review');
+      assert.equal((await a.action('inspect')).pending,undefined);
+      const {networkId} = (await b.action('inspect')).joining;
+      await b.action('confirm',{id:a.id,networkId,permissions});
+      await until(async()=>(await a.action('inspect')).pending,'approval');
+      const {id,approvalId} = (await a.action('inspect')).pending;
+      await a.action('accept',{id,approvalId,permissions});
+      await until(()=>b.status().peers.some(p=>p.id===a.id && p.state==='connected'),'approved');
+    };
+    const a = start('A'), b = start('B'), c = start('C');
+    await joinNetwork(a,b,1);
+    await until(async()=>(await b.catalog()).sessions.length===1,'B can see A');
+    await joinNetwork(a,c,2);
+    for (const d of [a,b,c]) {
+      await until(async()=>(await d.catalog()).sessions.length===2,'two authenticated catalogs');
+      assert.equal(new Set((await d.catalog()).sessions.map(s=>s.boundKey)).size,2);
+    }
+    const rows = (await b.catalog()).sessions;
+    const onA = (await a.catalog()).sessions.find(s=>s.deviceId===c.id).boundKey;
+    const onB = rows.find(s=>s.deviceId===c.id).boundKey;
+    await a.app.subscribe(a.client,{binding_id:onA,visible:true});
+    await b.app.subscribe(b.client,{binding_id:onB,visible:true});
+    const observers = [...c.hub.clients.values()].filter(row=>row.notify);
+    assert.equal(observers.length,2);
+    for (const observer of observers) observer.notify(key);
+    await until(()=>a.changes.some(e=>e.data.binding_id===onA) &&
+      b.changes.some(e=>e.data.binding_id===onB),'both observers receive the same origin update');
+    await a.app.subscribe(a.client,{binding_id:onA,visible:false});
+    await until(()=>[...c.hub.clients.values()].filter(row=>row.notify).length===1,'only B still subscribed');
+    const [ka,kc] = [a,c].map(d=>rows.find(row=>row.deviceId===d.id).boundKey);
+    for (const [key,label] of [[ka,'A'],[kc,'C']]) {
+      assert.equal((await b.read(key)).session.rows[0].text,label);
+    }
+    const entries = (await b.action('storage')).entries;
+    assert.equal(entries.length,2);
+    const [cacheA,cacheC] = [a,c].map(d=>entries.find(e=>e.owner===d.id).id);
+    assert.equal((await b.action('recent',{id:cacheA})).rows[0].text,'A');
+    await b.action('clear',{ids:[cacheC]});
+    await assert.rejects(b.action('recent',{id:cacheC}),{code:'grant_denied'});
+    assert.equal((await b.action('storage')).entries.length,1);
+    await a.action('permissions',{mode:'partial',workspaces:a.status().permissions.workspaces.map(w=>w.id),serve:false});
+    await until(async()=>(await b.catalog()).sessions.length===1,'disabled by owner');
+    await assert.rejects(b.read(ka),{code:'grant_denied'});
+    await assert.rejects(b.action('recent',{id:cacheA}),{code:'grant_denied'});
+    assert.equal((await b.action('storage')).entries[0].title,'已隐藏的会话');
+    assert.deepEqual(b.status().peers.find(p=>p.id===a.id).remoteWorkspaces,[]);
+    assert.equal((await b.read(kc)).session.rows[0].text,'C');
+    assert.equal((await a.catalog()).sessions.length,2);
+    await b.action('disconnect',{id:a.id});
+    await b.app.stop();
+    const back = start('B',false);
+    const offline = (await back.catalog()).sessions;
+    assert.equal(offline.length,1);
+    assert.equal(offline[0].deviceId,c.id);
+    assert.equal(offline[0].offline,true);
+    assert.equal(offline[0].boundKey,undefined);
+    assert.equal(offline[0].recent,cacheC);
+    assert.equal((await back.action('recent',{id:offline[0].recent})).rows[0].text,'C');
+    await assert.rejects(back.action('recent',{id:cacheA}),{code:'grant_denied'});
+    back.app.pairing.start();
+    await until(async()=>(await back.catalog()).sessions.some(s=>s.deviceId===c.id && !s.offline),'direct recovery');
+    assert.equal(back.status().peers.find(p=>p.id===a.id).state,'paused');
+    await back.action('retry',{id:a.id});
+    await until(()=>back.status().peers.every(p=>p.state==='connected'),'manual resume');
+    await a.action('permissions',{mode:'partial',workspaces:a.status().permissions.workspaces.map(w=>w.id),serve:true});
+    await until(()=>back.status().peers.find(p=>p.id===a.id).canControl,'permission restored');
+    assert.equal((await back.action('recent',{id:cacheA})).rows[0].text,'A');
+    await c.action('unpair',{id:a.id});
+    await until(()=>!back.status().peers.some(p=>p.id===a.id),'revocation propagated');
+    assert.equal(back.app.history.files.has(cacheA),false);
+    assert.equal((await back.read(kc)).session.rows[0].text,'C');
   });

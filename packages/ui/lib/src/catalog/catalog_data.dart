@@ -163,6 +163,12 @@ class CatalogSession {
   }
 
   String get status {
+    if (row['dial'] == true)
+      return awaiting
+          ? '待处理 · 点击连接'
+          : running
+          ? '运行中 · 点击连接'
+          : '在线 · 点击连接';
     if (offline && outcome == 'failed') return '连接异常';
     if (offline) return enabled ? '离线，只读快照' : '离线，暂无快照';
     if (awaiting) return pendingCount > 1 ? '待处理 $pendingCount' : '待处理';
@@ -347,7 +353,13 @@ class CatalogData {
       final live = exact && (key == activeKey || row['catalogState'] == null)
           ? cached
           : null;
-      final offline = !ready || !agent.connected || row['offline'] == true;
+      final dial =
+          ready &&
+          agent.remote &&
+          row['dial'] == true &&
+          string(row['mark']).isNotEmpty;
+      final offline =
+          !dial && (!ready || !agent.connected || row['offline'] == true);
       final summary = object(live?['summary']);
       final count = live == null
           ? integer(row['pendingCount'])
@@ -420,7 +432,11 @@ class CatalogData {
         external: !offline && external,
         readOnly: readOnly,
         offline: offline,
-        enabled: offline ? exact : target.valid && target.trustedBy(status),
+        enabled:
+            dial ||
+            (offline
+                ? exact || agent.remote && row['recent'] != null
+                : target.valid && target.trustedBy(status)),
         hasDraft: marked && draftKeys.contains(key),
         unread: marked && key != activeKey && unreadKeys.contains(key),
         unfinished:
@@ -570,13 +586,12 @@ class _Scope {
   _Scope(Json status, Json catalog, Map<String, String> pageStates) {
     final lan = object(status['lan']);
     final local = object(lan['local']);
-    final peer = object(lan['peer']);
+    final peers = remotePeers(lan);
     localId = string(local['id']);
-    peerId = peer['role'] == 'controller' ? string(peer['id']) : '';
-    peerName = _name(peer['name'], '远端设备');
-    final grants = objects(
-      peer['workspaces'],
-    ).map((g) => string(g['id'])).toSet();
+    peerId = peers.map((p) => string(p['id'])).join(',');
+    peerName = peers.length > 1
+        ? '远端设备'
+        : _name(peers.firstOrNull?['name'], '远端设备');
     final dirs = object(status['connections'])['directories'];
     if (dirs is List) {
       visible = {
@@ -593,9 +608,12 @@ class _Scope {
         continue;
       final remoteId = _remote.firstMatch(host)?.group(1);
       final device = string(agent['deviceId']);
+      final peer = remotePeer(lan, device);
       if (remoteId != null) {
-        if (peerId.isEmpty || device != peerId || remoteId != agent['agentId'])
-          continue;
+        final grants = objects(
+          peer['workspaces'],
+        ).map((g) => string(g['id'])).toSet();
+        if (peer.isEmpty || remoteId != agent['agentId']) continue;
         final authorized = <String, String?>{};
         for (final share in objects(agent['shares'])) {
           final wid = string(share['workspaceId']),
@@ -630,7 +648,11 @@ class _Scope {
         ),
         online,
         remoteId == null ? '' : device,
-        remoteId == null ? _name(local['name'], '本机') : peerName,
+        remoteId == null
+            ? _name(local['name'], '本机')
+            : peers.length > 1
+            ? '${_name(peer['name'], '远端设备')} · ${device.substring(0, device.length.clamp(0, 6))}'
+            : peerName,
         string(model),
         info['state'] == 'error',
         online && info['state'] == 'ready' && info['hasMore'] == true
@@ -652,7 +674,7 @@ class _Scope {
       final share = shares[agent.host]?[id];
       return share != null &&
           row['shareId'] == share &&
-          row['deviceId'] == peerId &&
+          row['deviceId'] == agent.deviceId &&
           row['agentId'] == _remote.firstMatch(agent.host)?.group(1);
     }
     if (row['shareId'] != null ||

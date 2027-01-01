@@ -106,8 +106,8 @@ class SessionTarget {
       ).where((entry) => entry['id'] == workspaceId);
       return grants.length == 1 && grants.single['offline'] != true;
     }
-    final peer = object(object(status['lan'])['peer']);
-    if (peer['role'] != 'controller' ||
+    final peer = remotePeer(object(status['lan']), deviceId);
+    if (peer.isEmpty ||
         peer['state'] != 'connected' ||
         peer['id'] != deviceId ||
         agent['deviceId'] != deviceId ||
@@ -164,6 +164,26 @@ class SessionTarget {
       'nativeHandle': handle,
       'mode': readOnly ? 'read' : 'continue',
     });
+  }
+
+  Map<String, String> mergedDrafts(Json status, Json snapshot) {
+    if (!remote || handle.isEmpty || !trustedBy(status)) return {};
+    final prefix = RegExp(r'^lan-[A-Za-z0-9_-]{16}-');
+    if (!prefix.hasMatch(host) || !prefix.hasMatch(hostRef)) return {};
+    final prior = <String, String>{};
+    for (final source in objects(snapshot['draftSources'])) {
+      final from = string(source['prefix']);
+      final label = string(source['label']);
+      if (from.length != 21 || !prefix.hasMatch(from) || label.isEmpty)
+        continue;
+      final target = SessionTarget({
+        ...pointer,
+        'host': host.replaceFirst(prefix, from),
+        'hostRef': hostRef.replaceFirst(prefix, from),
+      });
+      prior[target.localKey(status)] = label;
+    }
+    return prior;
   }
 
   String localKey(Json status) {

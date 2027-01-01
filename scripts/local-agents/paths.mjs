@@ -81,7 +81,9 @@ export function validatePi(entry) {
   const cli = path.endsWith('cli.js');
   const dist = cli ? resolve(dirname(path),'..') : dirname(path);
   const pkg = JSON.parse(readFileSync(resolve(dist,'..','package.json'),'utf8'));
-  if (pkg.name !== '@earendil-works/pi-coding-agent' || !['1.8.0','1.10.0'].includes(pkg.version) ||
+  const versioned = typeof pkg.version==='string' && pkg.version.length<=96 && pkg.version!=='0.0.0' &&
+      /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(pkg.version);
+  if (pkg.name !== '@earendil-works/pi-coding-agent' || !versioned ||
       pkg.bin?.pi !== 'dist/bundle/cli.js' || extname(path) !== '.js' ||
       resolve(dist,cli ? 'bundle/cli.js' : 'index.js') !== path) {
     throw Object.assign(Error('Pi package mismatch'), {code:'invalid_host_binary'});

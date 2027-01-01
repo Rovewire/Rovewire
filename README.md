@@ -66,17 +66,25 @@ network. The network must allow multicast discovery and direct UDP traffic.
    code. Both the code and the locally generated QR symbol refresh every
    three minutes. Desktop clients use the code. QR scanning is reserved for
    a future mobile client.
-3. Check the requesting computer on the first screen, select the workspaces
-   to share and confirm. Only pair a computer you trust. Its user can read
-   shared files and conversations, send messages to the agent and respond to
-   prompts with the capabilities available on the first computer.
+3. Verify the name and short ID on both computers. Confirm on each side
+   and choose whether others can control this computer. No projects are
+   shared by default. Share selected workspaces or choose **全部共享** to
+   include current and future workspaces. Each grant includes existing
+   conversations. **危险选项** separately allows trusted peers to register
+   an existing directory on this computer as a workspace.
+4. Repeat with any trusted member to add another device. Members can
+   access shared conversations and files, send messages, approve requests
+   and remove other members. Pair only devices you trust.
 
 Switch between **工作区** and **最近会话** in the sidebar, or filter by
-device. Offline sessions appear dimmed. Both computers reconnect on startup.
-After five retries either one can still accept its paired peer's connection.
-Use **重试** in settings to start another round. Each computer remembers one
-peer. To change partners, remove the pairing first. If the computers are
-offline, remove it on both.
+device. Previously cached remote text is available offline. Use **管理缓存**
+to clear selected items or all items in the current network. A manual
+disconnect survives a restart. Use **恢复连接** to reconnect.
+
+Keep networks separate to switch between them, or explicitly approve
+**整合** to combine them. The combined network inherits the more permissive
+grants, including enabled remote workspace registration. Members of either
+network can then access shared projects and remove other members.
 
 See [desktop pairing and access](apps/desktop/shared/service/README.md#desktop-pairing-and-access)
 for permissions, network requirements and cache behavior.

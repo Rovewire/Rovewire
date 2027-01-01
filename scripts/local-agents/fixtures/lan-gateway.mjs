@@ -94,22 +94,24 @@ export async function startHost(t,count) {
   const dir = mkdtempSync(join(tmpdir(),'rw-lan-r4-'));
   const env = {...process.env,ROVEWIRE_GATEWAY_DATA_DIR:dir,ROVEWIRE_BRIDGE_TAGGED:'1'};
   const token = randomBytes(32).toString('hex');
-  const native = connector(api,count);
-  let owner,link,hub,scheduler;
-  const server = serve(native,token,0);
+  let owner,link,hub,scheduler,server;
   t.after(async()=>{
-    hub?.close();
-    scheduler?.close();
-    await link?.close();
-    await owner?.close();
-    await server.shutdown();
-    rmSync(dir,{recursive:true,force:true});
-    assert.equal(native.invalid,undefined);
+    try {
+      hub?.close();
+      scheduler?.close();
+      await link?.close();
+      await owner?.close();
+      await server?.shutdown();
+    } finally { rmSync(dir,{recursive:true,force:true}); }
   });
-  await once(server,'listening');
   const config = join(dir,'gateway.json');
   const identity = execFileSync(gateway,['bridge','--config',config,'--print-identity'],
     {cwd:dir,env,encoding:'utf8'}).trim();
+  const {adapter:native,handle} = typeof count==='function'
+    ? await count({api,dir,host,identity}) : {adapter:connector(api,count),handle:'native'};
+  server = serve(native,token,0);
+  t.after(()=>assert.equal(native.invalid,undefined));
+  await once(server,'listening');
   writeFileSync(join(dir,'fixture.auth'),token,{mode:0o600,flag:'wx'});
   writeFileSync(config,JSON.stringify({allowed_peers:[identity],database:join(dir,'core.db'),
     bind_addr:'127.0.0.1:0',relay:false,session_hosts:{[host]:{
@@ -139,5 +141,5 @@ export async function startHost(t,count) {
     state:{ready:true,gateway:{state:'ready',protocol_revision:4},fixture:{status:'connected'}}});
   await hub.describe();
   assert.ok(hub.manifests.has(host));
-  return {hub,dir,native,scheduler,stats,connect,link};
+  return {hub,dir,native,handle,scheduler,stats,connect,link};
 }

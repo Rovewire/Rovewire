@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import {sessionMark} from './lan-summary.mjs';
+import {historyKey} from './lan-history.mjs';
 import { atomicJson } from './layout.mjs';
 import { lanError } from './lan-trust.mjs';
 
@@ -23,7 +25,7 @@ export class LanIndex {
 
   constructor(pairing,root) {
     this.pairing = pairing;
-    this.file = join(root,'config','lan-index.json');
+    this.file = join(root,'config','lan-index-'+this.scope+'.json');
     if (!this.peer) return;
     try {
       const stat = lstatSync(this.file);
@@ -39,6 +41,14 @@ export class LanIndex {
 
   get peer() { return this.pairing.peer?.role === 'controller' ? this.pairing.peer : null; }
   get scope() { return this.peer && digest([this.pairing.local.id,this.peer.id,this.peer.association]); }
+  sources(shareId) {
+    const peer=this.peer;
+    return Object.entries(peer?.sources??{}).flatMap(([association,source])=>{
+      if (shareId && !source.grants.includes(shareId)) return [];
+      const scope=digest([this.pairing.local.id,peer.id,association]);
+      return [{scope,prefix:'lan-'+scope.slice(0,16)+'-',label:source.label}];
+    });
+  }
   get prefix() { return this.peer ? 'lan-' + this.scope.slice(0,16) + '-' : ''; }
   get online() { return Boolean(this.peer && this.pairing.connected && this.ready); }
 
@@ -89,7 +99,7 @@ export class LanIndex {
       agent.shares.some(s=>s.workspaceId === row.workspaceId && s.shareId === row.shareId);
   }
 
-  project(row) {
+  project(row,offline=false) {
     if (!this.#visible(row)) deny();
     const prefix = this.prefix;
     const result = {...row,host:prefix+row.host,hostRef:prefix+row.hostRef,agentId:row.host,...this.#device()};
@@ -97,6 +107,17 @@ export class LanIndex {
       if (!id(row[field])) deny();
       result[field] = prefix + row[field];
     }
+    delete result.recent;
+    delete result.dial;
+    delete result.draftSources;
+    if (this.online && !offline && row.nativeHandle && row.bindingId) {
+      const sources=this.sources(row.shareId);
+      if (sources.length) result.draftSources=sources.map(({prefix,label})=>({prefix,label}));
+    }
+    result.mark = sessionMark(row) ?? (offline ? row.mark : undefined);
+    const recent = historyKey(this.scope,row) ?? (offline && row.recent);
+    const entry = recent && this.history?.files.get(recent);
+    if (entry && entry.scope===this.scope && entry.shareId===row.shareId && entry.owner===this.peer.id) result.recent = recent;
     return result;
   }
 
@@ -109,7 +130,7 @@ export class LanIndex {
         ({host,hostRef,workspaceId,groupId,shareId,label,canRead:false,canCreate:false,canContinue:false})),
       sessions:sessions.filter(row=>this.#visible(row)).map(row=>{
         const {host,hostRef,workspaceId,shareId,title,lastActivity,boundKey,sessionId,nativeHandle,mode} = row;
-        const display = {host,hostRef,workspaceId,shareId,title,lastActivity,mode:'read'};
+        const display = {host,hostRef,workspaceId,shareId,title,lastActivity,mode:'read',recent:historyKey(this.scope,row)};
         if (boundKey) this.#bindings.set(display,{boundKey,sessionId,nativeHandle,mode});
         return display;
       }),
@@ -157,7 +178,7 @@ export class LanIndex {
     result.workspaces = workspaces.filter(matches).map(row=>this.project(row));
     result.sessions = sessions.filter(row=>matches(row) && (data || !query.query ||
       row.title?.toLowerCase().includes(query.query.toLowerCase()))).map(row=>this.project(
-        data ? row : {...row,...this.#bindings.get(row)}));
+        data ? row : {...row,...this.#bindings.get(row)},!data));
     if (data && !query.hostFilter && !query.workspaceFilter && !query.page && !query.query) this.remember(data);
     return result;
   }

@@ -134,10 +134,10 @@ List<SettingsPageInfo> pagesFor(
       SettingsPageInfo(
         'pairing',
         '配对与连接',
-        '每台电脑只能配对一台设备。',
+        '管理当前设备网络的成员与本机共享权限。',
         LucideIcons.shield,
         {
-          if (peer == null)
+          if (peer == null || data.lan!.multi)
             '局域网配对': [
               const SettingSpec(
                 'discover',

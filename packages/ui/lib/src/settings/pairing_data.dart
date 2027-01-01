@@ -30,7 +30,9 @@ class Share {
 
 class PairedDevice extends Device {
   PairedDevice(Json data)
-    : role = string(data['role']),
+    : available = data['available'] == true,
+      canRegister = data['canRegister'] == true,
+      role = string(data['role']),
       revision = string(data['revision']),
       state = string(data['state']),
       attempt = integer(data['attempt']),
@@ -40,7 +42,7 @@ class PairedDevice extends Device {
       super(data);
   final String role, revision, state;
   final int attempt, nextRetryAt;
-  final bool listening;
+  final bool listening, canRegister, available;
   final List<Share> shares;
   bool get host => role == 'host';
   bool get canDisconnect =>
@@ -59,6 +61,7 @@ class PairedDevice extends Device {
       'connecting' => '正在连接…',
       'connected' => '已连接',
       'retrying' => seconds > 0 ? '$seconds 秒后进行$retry重试' : '正在进行$retry重试',
+      'disconnected' || 'exhausted' when available => '在线，可直连',
       'exhausted' => '已重试 5 次',
       'paused' => '已断开',
       _ => '未连接',
@@ -68,9 +71,20 @@ class PairedDevice extends Device {
 
 class LanData {
   LanData(Json data)
-    : local = Device(object(data['local'])),
+    : multi = data['networks'] is List,
+      stoppingTasks = objects(data['stoppingTasks']),
+      networks = objects(data['networks']),
+      permissions = object(data['permissions']),
+      revision = string(data['revision']),
+      peers = objects(data['peers']).map(PairedDevice.new).toList(),
+      local = Device(object(data['local'])),
       peer = data['peer'] is Json ? PairedDevice(object(data['peer'])) : null,
       error = string(data['error']);
+  final bool multi;
+  final List<Json> networks, stoppingTasks;
+  final List<PairedDevice> peers;
+  final Json permissions;
+  final String revision;
   final Device local;
   final PairedDevice? peer;
   final String error;
@@ -90,7 +104,9 @@ class PairingReply extends LanData {
   factory PairingReply(Json data) =>
       PairingReply._(data, object(data['invite']), object(data['pending']));
   PairingReply._(Json data, Json invite, Json approval)
-    : expiresAt = integer(invite['expiresAt']),
+    : review = object(data['joining']),
+      merge = string(approval['merge']),
+      expiresAt = integer(invite['expiresAt']),
       code = string(invite['code']),
       qr = _matrix(invite['qr']),
       pending = data['pending'] is Json ? Device(approval) : null,
@@ -101,6 +117,8 @@ class PairingReply extends LanData {
           : null,
       discovered = _devices(data),
       super(data);
+  final Json review;
+  final String merge;
   final int expiresAt;
   final String code, approvalId, joining;
   final Device? pending;
