@@ -70,7 +70,7 @@ async function reference(dir, integration, bundle) {
     'lan-channel','lan-desktop','lan-discovery','lan-history','lan-host','lan-index','lan-networks',
     'lan-pairing','lan-summary','lan-trust','lan-wire',
     'paths','request-validation','service','session-activity','session-api','session-hub','stream-state',
-    'transfer-policy','turn-completion','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
+    'token-usage','transfer-policy','turn-completion','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
     const file = 'service/'+name+'.mjs';
     files.set(file,readFileSync(join(shared,file)));
   }
