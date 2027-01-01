@@ -67,11 +67,20 @@ async function reference(dir, integration, bundle) {
   const files = windowFiles(bundle);
   const add = (name, source = name) => files.set(name, readFileSync(join(dir,source)));
   for (const name of ['adapter-updates','cli-hosts','desktop-ipc','files','gateway-scheduler','history-window','hosts','layout','main',
-    'lan-channel','lan-desktop','lan-discovery','lan-host','lan-index','lan-pairing','lan-trust','lan-wire',
+    'lan-channel','lan-desktop','lan-discovery','lan-history','lan-host','lan-index','lan-networks',
+    'lan-pairing','lan-summary','lan-trust','lan-wire',
     'paths','request-validation','service','session-activity','session-api','session-hub','stream-state',
     'transfer-policy','turn-completion','wait-for','window-data','workspace-access','workspace-files','workspaces']) {
     const file = 'service/'+name+'.mjs';
     files.set(file,readFileSync(join(shared,file)));
+  }
+  // An otherwise valid package can still fail at startup if the service
+  // imports a local module missing from the distribution allowlist.
+  for (const [file, data] of files) {
+    if (!file.startsWith('service/') || !file.endsWith('.mjs')) continue;
+    for (const [, name] of data.toString().matchAll(/(?:from\s*|import\s*\(?\s*)['"]\.\/([\w-]+\.mjs)['"]/g)) {
+      assert.ok(files.has('service/' + name), file + ' requires ' + name);
+    }
   }
   files.set('service/mode-requests.json',json(modeSchema()));
   const module='service/adapter-updates.mjs';
