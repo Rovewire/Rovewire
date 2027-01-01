@@ -43,7 +43,8 @@ test('both native installers and a verified draft gate publishing', () => {
   assert.match(workflow, /runner: windows-2022, arch: x64, label: amd64, rust: x86_64/);
   assert.match(workflow, /runner: windows-11-arm, arch: arm64, label: arm64, rust: aarch64/);
   assert.match(workflow, /release:\r?\n    needs: build/);
-  const upload = stepContaining('actions/upload-artifact@');
+  const upload = stepContaining('Upload the verified native installer');
+  assert.match(upload, /actions\/upload-artifact@/);
   assert.match(upload, /matrix.label .*?-setup.exe/);
   assert.match(upload, /archive: false/);
   const collect = stepContaining('actions/download-artifact@');
@@ -80,4 +81,15 @@ test('only a main build with matching provenance on the downloaded installer can
   assert(verify.includes('"$env:GITHUB_REPOSITORY/.github/workflows/release.yml"'));
   assert(verify.includes('gh attestation verify $download --bundle $env:BUNDLE_PATH --repo $env:GITHUB_REPOSITORY --signer-workflow $workflow --source-ref refs/heads/main --source-digest $env:GITHUB_SHA --deny-self-hosted-runners'));
   assert(verify.indexOf('gh attestation verify ') < verify.indexOf("if ($LASTEXITCODE) { throw 'Installer provenance verification failed' }"));
+});
+
+test('only dry runs keep the isolated test launcher and verified portable archive', () => {
+  const build = stepContaining('RovewireWindowTest.exe');
+  const save = stepContaining('steps.window_test.outputs.directory');
+  for (const step of [build, save]) assert.ok(step.includes("if: steps.version.outputs.dry_run == 'true'"));
+  assert.match(build, /steps\.package\.outputs\.portable_zip/);
+  assert.match(build, /--bin Rovewire --no-run --message-format=json/);
+  assert.match(save, /name: window-test-/);
+  assert.match(save, /retention-days: 7/);
+  assert.match(stepContaining('actions/download-artifact@'), /pattern: Rovewire-\*-windows-\*-setup\.exe/);
 });

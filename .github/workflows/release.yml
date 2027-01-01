@@ -292,6 +292,37 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "portable_zip=$zipPath"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin=$dumpbin"
 
+      - name: Prepare the isolated window test for a dry run
+        if: steps.version.outputs.dry_run == 'true'
+        id: window_test
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/rust-target
+          PORTABLE_ZIP: ${{ steps.package.outputs.portable_zip }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CARGO_ENCODED_RUSTFLAGS = '-Ctarget-feature=+crt-static' + [char]31 + '-Clink-arg=/Brepro'
+          $build = cargo test --locked --release --manifest-path apps/desktop/windows/Cargo.toml --bin Rovewire --no-run --message-format=json
+          if ($LASTEXITCODE) { throw 'Window test build failed' }
+          $tests = @($build | ForEach-Object { ConvertFrom-Json $_ } | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -ceq 'Rovewire' -and $_.profile.test -and $_.executable
+          })
+          if ($tests.Count -ne 1) { throw 'Expected one native test binary' }
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('window-test-' + [guid]::NewGuid()))
+          Copy-Item -LiteralPath $tests[0].executable -Destination (Join-Path $dir 'RovewireWindowTest.exe')
+          Copy-Item -LiteralPath $env:PORTABLE_ZIP -Destination $dir
+          "directory=$($dir.FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Save the isolated window test for a dry run
+        if: steps.version.outputs.dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-test-${{ matrix.arch }}-${{ steps.version.outputs.release_version }}
+          path: ${{ steps.window_test.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
       - name: Build and exercise the Windows installer
         id: installer
         shell: pwsh
