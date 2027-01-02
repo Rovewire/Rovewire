@@ -381,7 +381,26 @@ void main() {
       lessThan(t.getCenter(sidebarRow('在工作区中恢复草稿')).dy),
     );
     final header = find.byType(SessionHeader);
-    final origin = t.getTopLeft(header);
+    final timeline = find.byType(ConversationTimeline);
+    final composer = find.byKey(const ValueKey('composer-box'));
+    final heading = t.getRect(header);
+    final editor = t.getRect(composer);
+    final origin = t.getTopLeft(timeline);
+    void expectFixedControls() {
+      expect(t.getRect(header), heading);
+      expect(t.getRect(composer), editor);
+      for (final control in [header, composer]) {
+        final ancestors = find.ancestor(
+          of: control,
+          matching: find.byType(Opacity),
+        );
+        expect(
+          t.widgetList<Opacity>(ancestors).map((o) => o.opacity),
+          everyElement(1.0),
+        );
+      }
+    }
+
     Future<void> switchTo(String title, String key) async {
       final current = runtime.sessions.current!.value['title'] as String;
       final source = sidebarRow(current);
@@ -391,13 +410,17 @@ void main() {
       await t.pump();
       await t.pump();
       expect(runtime.sessions.current?.key, key);
-      final start = t.getTopLeft(header);
-      expect(start - origin, Offset(0, down ? 10 : -10));
+      expectFixedControls();
+      expect(t.getTopLeft(timeline) - origin, Offset(0, down ? 10 : -10));
       await t.pump(const Duration(milliseconds: 50));
-      expect(t.getTopLeft(header).dx, origin.dx);
-      expect((t.getTopLeft(header) - origin).distance, inExclusiveRange(0, 10));
+      expectFixedControls();
+      expect(t.getTopLeft(timeline).dx, origin.dx);
+      expect(
+        (t.getTopLeft(timeline) - origin).distance,
+        inExclusiveRange(0, 10),
+      );
       await t.pumpAndSettle();
-      expect(t.getTopLeft(header), origin);
+      expect(t.getTopLeft(timeline), origin);
     }
 
     await switchTo('独立的会话', 'binding-b');
@@ -413,7 +436,8 @@ void main() {
     await t.pump();
     await t.pump();
     expect(runtime.sessions.current?.key, 'binding-a');
-    expect(t.getTopLeft(header), origin);
+    expectFixedControls();
+    expect(t.getTopLeft(timeline), origin);
     await end(t);
   });
 
@@ -431,7 +455,8 @@ void main() {
     await open(t);
     final before = barBuilds;
     final header = find.byType(SessionHeader);
-    final origin = t.getTopLeft(header);
+    final heading = t.getRect(header);
+    final origin = t.getTopLeft(find.byType(ConversationTimeline));
     final down =
         t.getCenter(sidebarRow('独立的会话')).dy >
         t.getCenter(sidebarRow('在工作区中恢复草稿')).dy;
@@ -439,6 +464,8 @@ void main() {
     final edit = t.widget<EditableText>(input());
     await t.enterText(input(), '来自 A');
     await t.pumpAndSettle();
+    final composer = find.byKey(const ValueKey('composer-box'));
+    final editor = t.getRect(composer);
     final delayed = Completer<Json>();
     hub.handle = (r) => r.key == 'binding-b' ? delayed.future : null;
     await t.tap(find.text('独立的会话').first);
@@ -456,7 +483,9 @@ void main() {
     expect(find.byTooltip('发送').hitTestable(), findsNothing);
     expect(barBuilds, before);
     await t.pump(const Duration(milliseconds: 60));
-    final departing = t.getTopLeft(header) - origin;
+    expect(t.getRect(header), heading);
+    expect(t.getRect(composer), editor);
+    final departing = t.getTopLeft(find.byType(ConversationTimeline)) - origin;
     expect(departing.dx, 0);
     expect(departing.dy, down ? lessThan(0) : greaterThan(0));
     await t.pump(const Duration(milliseconds: 140));

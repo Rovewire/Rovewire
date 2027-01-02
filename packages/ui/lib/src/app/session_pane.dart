@@ -53,12 +53,9 @@ class SessionSurface extends StatelessWidget {
             ? t.fast
             : t.panel,
         curve: RwTokens.quickCurve,
-        builder: (context, offset, child) => Transform.translate(
-          offset: offset,
-          child: Opacity(
-            opacity: 1 - .4 * offset.distance / travel.distance,
-            child: child,
-          ),
+        builder: (context, offset, child) => _sessionPaint(
+          Offset(offset.dx, 0),
+          _TranscriptShift(dy: offset.dy, child: child!),
         ),
         child: AbsorbPointer(
           absorbing: holding,
@@ -74,6 +71,36 @@ class SessionSurface extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+// The outgoing pane has its tickers disabled. Drive the transcript from
+// the surface clock so the header, composer and tools all stay in place.
+class _TranscriptShift extends InheritedWidget {
+  const _TranscriptShift({required this.dy, required super.child});
+  final double dy;
+
+  @override
+  bool updateShouldNotify(_TranscriptShift old) => dy != old.dy;
+}
+
+Widget _sessionPaint(Offset offset, Widget child) => Transform.translate(
+  offset: offset,
+  child: Opacity(opacity: 1 - .4 * offset.distance / 10, child: child),
+);
+
+class _TranscriptPaint extends StatelessWidget {
+  const _TranscriptPaint({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final shift = context
+        .dependOnInheritedWidgetOfExactType<_TranscriptShift>();
+    return _sessionPaint(
+      Offset(0, shift?.dy ?? 0),
+      RepaintBoundary(child: child),
     );
   }
 }
@@ -609,7 +636,7 @@ class SessionPaneState extends State<SessionPane> {
                         excluding: _inspection != null,
                         child: TickerMode(
                           enabled: _inspection == null,
-                          child: RepaintBoundary(
+                          child: _TranscriptPaint(
                             child: ListenableBuilder(
                               listenable: s,
                               builder: (_, _) => ConversationTimeline(
