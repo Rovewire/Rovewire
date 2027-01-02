@@ -120,10 +120,10 @@ class CatalogSidebar extends StatefulWidget {
   final String? grouping;
 
   @override
-  State<CatalogSidebar> createState() => _CatalogSidebarState();
+  State<CatalogSidebar> createState() => CatalogSidebarState();
 }
 
-class _CatalogSidebarState extends State<CatalogSidebar>
+class CatalogSidebarState extends State<CatalogSidebar>
     with SingleTickerProviderStateMixin {
   late CatalogPreferences _prefs;
   bool _changedLocally = false;
@@ -345,6 +345,15 @@ class _CatalogSidebarState extends State<CatalogSidebar>
       _project(preserve: true);
     });
     _persist();
+  }
+
+  /// Use the visible projection before activation can reorder recent rows.
+  RwSwitchDirection? directionTo(String? fromKey, Json row) {
+    if (fromKey == null || fromKey.isEmpty) return null;
+    return RwSwitchDirection.between(
+      _view.entries.indexWhere((entry) => entry.session?.key == fromKey),
+      _view.entries.indexWhere((entry) => identical(entry.session?.row, row)),
+    );
   }
 
   void _select(Json row) {

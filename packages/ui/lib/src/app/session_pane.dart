@@ -26,10 +26,12 @@ class SessionSurface extends StatelessWidget {
   const SessionSurface({
     super.key,
     required this.holding,
+    this.direction,
     required this.revision,
     required this.child,
   });
   final bool holding;
+  final RwSwitchDirection? direction;
   final int revision;
   final Widget child;
 
@@ -37,12 +39,13 @@ class SessionSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.rw;
     final reduced = t.reducedMotion || MediaQuery.disableAnimationsOf(context);
+    final travel = direction?.incoming ?? const Offset(10, 0);
     return ClipRect(
-      child: TweenAnimationBuilder<double>(
+      child: TweenAnimationBuilder<Offset>(
         key: ValueKey(revision),
         tween: Tween(
-          begin: reduced ? 0 : 1,
-          end: holding && !reduced ? -.65 : 0,
+          begin: reduced ? Offset.zero : travel,
+          end: holding && !reduced ? travel * -.65 : Offset.zero,
         ),
         duration: reduced
             ? Duration.zero
@@ -50,9 +53,12 @@ class SessionSurface extends StatelessWidget {
             ? t.fast
             : t.panel,
         curve: RwTokens.quickCurve,
-        builder: (context, amount, child) => Transform.translate(
-          offset: Offset(10 * amount, 0),
-          child: Opacity(opacity: 1 - .4 * amount.abs(), child: child),
+        builder: (context, offset, child) => Transform.translate(
+          offset: offset,
+          child: Opacity(
+            opacity: 1 - .4 * offset.distance / travel.distance,
+            child: child,
+          ),
         ),
         child: AbsorbPointer(
           absorbing: holding,

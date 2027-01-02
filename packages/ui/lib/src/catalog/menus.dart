@@ -402,7 +402,7 @@ class _FilterMenuState extends State<_FilterMenu> {
   }
 }
 
-extension _Menus on _CatalogSidebarState {
+extension _Menus on CatalogSidebarState {
   void _menu(
     BuildContext target,
     String label,

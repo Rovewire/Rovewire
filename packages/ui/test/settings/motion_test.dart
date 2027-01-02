@@ -7,6 +7,72 @@ import 'package:rovewire_ui/src/settings/settings.dart';
 import 'support.dart';
 
 void main() {
+  testWidgets('settings follow the selected row and reverse in place', (
+    t,
+  ) async {
+    final h = Harness();
+    await resize(t);
+    await h.show(t);
+    final general = find.text('管理工作台偏好和本机服务');
+    final appearance = find.text('调整这台设备上的配色和阅读体验。');
+    final menu = find.text('外观').first;
+    final origin = t.getTopLeft(general);
+    final fixed = t.getTopLeft(menu);
+
+    await t.tap(menu);
+    await t.pump();
+    final entry = t.getTopLeft(appearance);
+    await t.pump(const Duration(milliseconds: 72));
+    final leaving = t.getTopLeft(general);
+    final entering = t.getTopLeft(appearance);
+    expect(leaving.dx, origin.dx);
+    expect(leaving.dy, lessThan(origin.dy));
+    expect(entering.dx, entry.dx);
+    expect(entering.dy, lessThan(entry.dy));
+    expect(t.getTopLeft(menu), fixed);
+    expect(general.hitTestable(), findsNothing);
+    double opacity(Finder item) => t
+        .widget<Opacity>(
+          find.ancestor(of: item, matching: find.byType(Opacity)).first,
+        )
+        .opacity;
+    expect(opacity(general), inExclusiveRange(0, 1));
+    expect(opacity(appearance), lessThan(.3));
+
+    await t.tap(find.text('常规').first);
+    await t.pump();
+    expect(t.getTopLeft(general), leaving);
+    expect(t.getTopLeft(appearance), entering);
+    await t.pump(const Duration(milliseconds: 50));
+    expect(t.getTopLeft(general).dy, greaterThan(leaving.dy));
+    expect(t.getTopLeft(appearance).dy, greaterThan(entering.dy));
+    await t.pumpAndSettle();
+    expect(t.getTopLeft(general), origin);
+    expect(appearance, findsNothing);
+
+    await click(t, '外观');
+    expect(entry - t.getTopLeft(appearance), const Offset(0, 10));
+    await t.tap(find.text('常规').first);
+    await t.pump();
+    expect(t.getTopLeft(general) - origin, const Offset(0, -10));
+    h.reduce = true;
+    await h.show(t);
+    expect(t.getTopLeft(general), origin);
+    expect(appearance, findsNothing);
+  });
+
+  testWidgets('compact settings still enter horizontally', (t) async {
+    final h = Harness();
+    await resize(t, width: 390);
+    await h.show(t);
+    await t.tap(find.text('外观'));
+    await t.pump();
+    final body = find.text('调整这台设备上的配色和阅读体验。');
+    final start = t.getTopLeft(body);
+    await t.pumpAndSettle();
+    expect(start - t.getTopLeft(body), const Offset(12, 0));
+  });
+
   testWidgets(
     'choice menu reverses while entering, keeps final layout and lets Escape close only the menu',
     (t) async {

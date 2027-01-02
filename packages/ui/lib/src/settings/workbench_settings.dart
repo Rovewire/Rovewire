@@ -61,6 +61,8 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   late String _page = widget.initialPage.isEmpty
       ? 'general'
       : widget.initialPage;
+  String? _previousPage;
+
   late bool _detail = _page != 'general';
   String _query = '', _failure = '', _returnId = '';
   String? _diagnostic;
@@ -68,12 +70,18 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   int _generation = 0;
   String get page => _detail ? _page : '';
 
+  void _selectPage(String id) {
+    if (_page == id) return;
+    _previousPage = _compact ? null : _page;
+    _page = id;
+  }
+
   @override
   void didUpdateWidget(WorkbenchSettings old) {
     super.didUpdateWidget(old);
     if (old.initialPage != widget.initialPage && widget.initialPage != page) {
       _detail = widget.initialPage.isNotEmpty;
-      _page = _detail ? widget.initialPage : 'general';
+      _selectPage(_detail ? widget.initialPage : 'general');
       _failure = '';
     }
     if (old.data.instance != data.instance) {
@@ -115,7 +123,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
   void navigate(String id) {
     setState(() {
       _detail = id.isNotEmpty;
-      if (_detail || !_compact) _page = _detail ? id : 'general';
+      if (_detail || !_compact) _selectPage(_detail ? id : 'general');
       _failure = '';
       _diagnostic = null;
     });
@@ -652,8 +660,13 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
     final info = pages.where((p) => p.id == _page).firstOrNull ?? pages.first;
     if (info.id != _page) {
       _detail = false;
+      _previousPage = null;
       _page = info.id;
     }
+    final direction = RwSwitchDirection.between(
+      pages.indexWhere((p) => p.id == _previousPage),
+      pages.indexOf(info),
+    );
     final t = context.rw;
     return PopScope(
       canPop: !widget.visible,
@@ -740,6 +753,7 @@ class WorkbenchSettingsState extends State<WorkbenchSettings> {
                               top: 0,
                               bottom: 0,
                               child: RwPanelSlot<String>(
+                                switchDirection: _compact ? null : direction,
                                 value:
                                     info.id == section.id &&
                                         (!_compact || _detail)

@@ -47,7 +47,8 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _expand = FocusNode(debugLabel: 'Expand sidebar');
   final _collapse = FocusNode(debugLabel: 'Collapse sidebar');
   WeakReference<FocusNode>? _detailsOrigin;
-  final _sidebar = GlobalKey();
+  final _sidebar = GlobalKey<CatalogSidebarState>();
+  ({int selection, RwSwitchDirection direction})? _sessionSwitch;
   final _panelGroup = Object();
   final _opening = ValueNotifier<({int selection, bool holding})?>(null);
   Timer? _handoff;
@@ -69,6 +70,10 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
   final _past = <_Visit>[], _future = <_Visit>[];
   _Visit _place = const _Visit();
   StreamSubscription<List<PickedFile>>? _incoming;
+  RwSwitchDirection? get _sessionDirection =>
+      !_narrow && _sessionSwitch?.selection == s.selection
+      ? _sessionSwitch?.direction
+      : null;
   bool get _guided =>
       runtime.localAgents != null &&
       _dismissed != directory.instance &&
@@ -334,7 +339,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
                                                   canCollapse: !_narrow,
                                                   collapseFocus: _collapse,
                                                   panelGroup: _panelGroup,
-                                                  onSelect: _open,
+                                                  onSelect: _openFromSidebar,
                                                   onAction: _catalogAction,
                                                   onCreate: _create,
                                                   onSearch: _search,
@@ -562,6 +567,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
         _pane.currentState?.canHold == true;
     if (s.selecting && !holding) {
       return SessionSurface(
+        direction: _sessionDirection,
         holding: false,
         revision: s.selection,
         child: OpeningSession(
@@ -576,6 +582,7 @@ class _WorkbenchState extends State<Workbench> with WidgetsBindingObserver {
     }
     if (holding || active != null && s.online) {
       return SessionSurface(
+        direction: _sessionDirection,
         holding: holding,
         revision: _lastSelection,
         child: SessionPane(

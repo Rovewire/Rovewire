@@ -6,5 +6,6 @@ export 'sidebar.dart'
         CatalogPlacement,
         CatalogShortcut,
         CatalogSidebar,
+        CatalogSidebarState,
         showCatalogSearch,
         showCatalogCreate;
