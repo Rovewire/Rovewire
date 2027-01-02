@@ -2,6 +2,19 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'tokens.dart';
 
+/// Travel for a change between peers in a vertical list.
+enum RwSwitchDirection {
+  up,
+  down;
+
+  static RwSwitchDirection? between(int from, int to) {
+    if (from < 0 || to < 0 || from == to) return null;
+    return to > from ? down : up;
+  }
+
+  Offset get incoming => Offset(0, this == down ? 10 : -10);
+}
+
 /// Round just the junction where a persistent sidebar meets the caption.
 /// The clip stays mounted when collapsing the sidebar to preserve editor state.
 class RwPaneSurface extends StatelessWidget {
@@ -35,11 +48,13 @@ class RwPanelSlot<T extends Object> extends StatefulWidget {
     required this.value,
     required this.builder,
     this.vertical = false,
+    this.switchDirection,
   });
 
   final T? value;
   final Widget Function(T value, bool shown) builder;
   final bool vertical;
+  final RwSwitchDirection? switchDirection;
 
   @override
   State<RwPanelSlot<T>> createState() => _RwPanelSlotState<T>();
@@ -68,6 +83,7 @@ class _RwPanelSlotState<T extends Object> extends State<RwPanelSlot<T>> {
     return SidePanel(
       enter: true,
       vertical: widget.vertical,
+      switchDirection: widget.switchDirection,
       shown: shown,
       onHidden: _release,
       child: widget.builder(current, shown),
@@ -88,6 +104,7 @@ class SidePanel extends StatefulWidget {
     this.layout,
     this.onHidden,
     this.vertical = false,
+    this.switchDirection,
   });
 
   /// Use this when adjacent surfaces must share the exact same clock, including
@@ -95,6 +112,7 @@ class SidePanel extends StatefulWidget {
   final Widget Function(double progress, Widget panel)? layout;
   final bool shown, enter, compact;
   final bool vertical;
+  final RwSwitchDirection? switchDirection;
   final VoidCallback? onHidden;
   final Widget child;
 
@@ -110,10 +128,31 @@ class _SidePanelState extends State<SidePanel>
   );
   double get _target => widget.shown ? 1 : 0;
   bool _initial = true;
+  Offset? _startOffset;
+  double _startProgress = 0;
+  Offset _endOffset = Offset.zero;
+
+  Offset _offset(double target) {
+    final start = _startOffset;
+    if (start == null) {
+      final remaining = 1 - _position.value;
+      return widget.vertical
+          ? Offset(0, -7 * remaining)
+          : Offset((widget.enter ? 12 : -12) * remaining, 0);
+    }
+    final distance = target - _startProgress;
+    if (distance == 0) return _endOffset;
+    return Offset.lerp(
+      start,
+      _endOffset,
+      (_position.value - _startProgress) / distance,
+    )!;
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_initial) _startOffset = widget.switchDirection?.incoming;
     if (_initial || _reduced) _move();
     _initial = false;
   }
@@ -125,6 +164,11 @@ class _SidePanelState extends State<SidePanel>
       _position.value = _target;
       _notifyHidden();
     } else if (widget.shown != old.shown) {
+      final incoming = widget.switchDirection?.incoming;
+      // Retarget from the painted position, even mid-entry or mid-exit.
+      _startOffset = incoming == null ? null : _offset(old.shown ? 1 : 0);
+      _startProgress = _position.value;
+      _endOffset = widget.shown || incoming == null ? Offset.zero : -incoming;
       _move();
     }
   }
@@ -185,16 +229,17 @@ class _SidePanelState extends State<SidePanel>
       ),
     ),
     builder: (_, child) {
-      final remaining = 1 - _position.value;
+      // Keep overlapping headings faint while the two pages cross.
+      final opacity = _startOffset == null
+          ? _position.value
+          : const Interval(.38, 1).transform(_position.value);
       final panel = ClipRect(
         clipBehavior: widget.vertical ? Clip.none : Clip.hardEdge,
         child: Offstage(
           offstage: !widget.shown && _position.value == 0,
           child: Transform.translate(
-            offset: widget.vertical
-                ? Offset(0, -7 * remaining)
-                : Offset((widget.enter ? 12 : -12) * remaining, 0),
-            child: Opacity(opacity: _position.value, child: child),
+            offset: _offset(_target),
+            child: Opacity(opacity: opacity, child: child),
           ),
         ),
       );

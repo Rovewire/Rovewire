@@ -62,6 +62,11 @@ void main() {
     expect(find.byType(ConversationTimeline), findsOneWidget);
   }
 
+  Finder sidebarRow(String title) => find.descendant(
+    of: find.byType(CatalogSidebar),
+    matching: find.text(title),
+  );
+
   Finder input() => find.descendant(
     of: find.byType(ConversationComposer),
     matching: find.byType(EditableText),
@@ -360,6 +365,82 @@ void main() {
     },
   );
 
+  testWidgets('session motion follows visible row order in either view', (
+    t,
+  ) async {
+    await run(
+      t,
+      prepare: (hub) {
+        // Put the second source row above the first in the rendered list.
+        hub.rows.last['lastActivity'] = 1700000000000;
+      },
+    );
+    await open(t);
+    expect(
+      t.getCenter(sidebarRow('独立的会话')).dy,
+      lessThan(t.getCenter(sidebarRow('在工作区中恢复草稿')).dy),
+    );
+    final header = find.byType(SessionHeader);
+    final timeline = find.byType(ConversationTimeline);
+    final composer = find.byKey(const ValueKey('composer-box'));
+    final heading = t.getRect(header);
+    final editor = t.getRect(composer);
+    final origin = t.getTopLeft(timeline);
+    void expectFixedControls() {
+      expect(t.getRect(header), heading);
+      expect(t.getRect(composer), editor);
+      for (final control in [header, composer]) {
+        final ancestors = find.ancestor(
+          of: control,
+          matching: find.byType(Opacity),
+        );
+        expect(
+          t.widgetList<Opacity>(ancestors).map((o) => o.opacity),
+          everyElement(1.0),
+        );
+      }
+    }
+
+    Future<void> switchTo(String title, String key) async {
+      final current = runtime.sessions.current!.value['title'] as String;
+      final source = sidebarRow(current);
+      final target = sidebarRow(title);
+      final down = t.getCenter(source).dy < t.getCenter(target).dy;
+      await t.tap(target);
+      await t.pump();
+      await t.pump();
+      expect(runtime.sessions.current?.key, key);
+      expectFixedControls();
+      expect(t.getTopLeft(timeline) - origin, Offset(0, down ? 10 : -10));
+      await t.pump(const Duration(milliseconds: 50));
+      expectFixedControls();
+      expect(t.getTopLeft(timeline).dx, origin.dx);
+      expect(
+        (t.getTopLeft(timeline) - origin).distance,
+        inExclusiveRange(0, 10),
+      );
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(timeline), origin);
+    }
+
+    await switchTo('独立的会话', 'binding-b');
+    await switchTo('在工作区中恢复草稿', 'binding-a');
+    await t.tap(find.text('最近对话'));
+    await t.pumpAndSettle();
+    await switchTo('独立的会话', 'binding-b');
+    await runtime.preferences.update({
+      'appearance': {'reduced': true},
+    });
+    await t.pumpAndSettle();
+    await t.tap(sidebarRow('在工作区中恢复草稿'));
+    await t.pump();
+    await t.pump();
+    expect(runtime.sessions.current?.key, 'binding-a');
+    expectFixedControls();
+    expect(t.getTopLeft(timeline), origin);
+    await end(t);
+  });
+
   testWidgets('a slow switch retires the outgoing surface after the hand-off', (
     t,
   ) async {
@@ -373,10 +454,18 @@ void main() {
     );
     await open(t);
     final before = barBuilds;
+    final header = find.byType(SessionHeader);
+    final heading = t.getRect(header);
+    final origin = t.getTopLeft(find.byType(ConversationTimeline));
+    final down =
+        t.getCenter(sidebarRow('独立的会话')).dy >
+        t.getCenter(sidebarRow('在工作区中恢复草稿')).dy;
     final timeline = t.element(find.byType(ConversationTimeline));
     final edit = t.widget<EditableText>(input());
     await t.enterText(input(), '来自 A');
     await t.pumpAndSettle();
+    final composer = find.byKey(const ValueKey('composer-box'));
+    final editor = t.getRect(composer);
     final delayed = Completer<Json>();
     hub.handle = (r) => r.key == 'binding-b' ? delayed.future : null;
     await t.tap(find.text('独立的会话').first);
@@ -393,7 +482,13 @@ void main() {
     expect(edit.focusNode.canRequestFocus, isFalse);
     expect(find.byTooltip('发送').hitTestable(), findsNothing);
     expect(barBuilds, before);
-    await t.pump(const Duration(milliseconds: 200));
+    await t.pump(const Duration(milliseconds: 60));
+    expect(t.getRect(header), heading);
+    expect(t.getRect(composer), editor);
+    final departing = t.getTopLeft(find.byType(ConversationTimeline)) - origin;
+    expect(departing.dx, 0);
+    expect(departing.dy, down ? lessThan(0) : greaterThan(0));
+    await t.pump(const Duration(milliseconds: 140));
     expect(find.text('正在切换会话…'), findsOneWidget);
     expect(find.byType(ConversationTimeline), findsNothing);
     expect(find.byType(PendingComposer), findsOneWidget);

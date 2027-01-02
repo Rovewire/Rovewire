@@ -26,10 +26,12 @@ class SessionSurface extends StatelessWidget {
   const SessionSurface({
     super.key,
     required this.holding,
+    this.direction,
     required this.revision,
     required this.child,
   });
   final bool holding;
+  final RwSwitchDirection? direction;
   final int revision;
   final Widget child;
 
@@ -37,12 +39,13 @@ class SessionSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.rw;
     final reduced = t.reducedMotion || MediaQuery.disableAnimationsOf(context);
+    final travel = direction?.incoming ?? const Offset(10, 0);
     return ClipRect(
-      child: TweenAnimationBuilder<double>(
+      child: TweenAnimationBuilder<Offset>(
         key: ValueKey(revision),
         tween: Tween(
-          begin: reduced ? 0 : 1,
-          end: holding && !reduced ? -.65 : 0,
+          begin: reduced ? Offset.zero : travel,
+          end: holding && !reduced ? travel * -.65 : Offset.zero,
         ),
         duration: reduced
             ? Duration.zero
@@ -50,9 +53,9 @@ class SessionSurface extends StatelessWidget {
             ? t.fast
             : t.panel,
         curve: RwTokens.quickCurve,
-        builder: (context, amount, child) => Transform.translate(
-          offset: Offset(10 * amount, 0),
-          child: Opacity(opacity: 1 - .4 * amount.abs(), child: child),
+        builder: (context, offset, child) => _sessionPaint(
+          Offset(offset.dx, 0),
+          _TranscriptShift(dy: offset.dy, child: child!),
         ),
         child: AbsorbPointer(
           absorbing: holding,
@@ -68,6 +71,36 @@ class SessionSurface extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+// The outgoing pane has its tickers disabled. Drive the transcript from
+// the surface clock so the header, composer and tools all stay in place.
+class _TranscriptShift extends InheritedWidget {
+  const _TranscriptShift({required this.dy, required super.child});
+  final double dy;
+
+  @override
+  bool updateShouldNotify(_TranscriptShift old) => dy != old.dy;
+}
+
+Widget _sessionPaint(Offset offset, Widget child) => Transform.translate(
+  offset: offset,
+  child: Opacity(opacity: 1 - .4 * offset.distance / 10, child: child),
+);
+
+class _TranscriptPaint extends StatelessWidget {
+  const _TranscriptPaint({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final shift = context
+        .dependOnInheritedWidgetOfExactType<_TranscriptShift>();
+    return _sessionPaint(
+      Offset(0, shift?.dy ?? 0),
+      RepaintBoundary(child: child),
     );
   }
 }
@@ -603,7 +636,7 @@ class SessionPaneState extends State<SessionPane> {
                         excluding: _inspection != null,
                         child: TickerMode(
                           enabled: _inspection == null,
-                          child: RepaintBoundary(
+                          child: _TranscriptPaint(
                             child: ListenableBuilder(
                               listenable: s,
                               builder: (_, _) => ConversationTimeline(

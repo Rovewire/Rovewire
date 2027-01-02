@@ -137,7 +137,21 @@ extension _Navigation on _WorkbenchState {
     }
   }
 
-  Future<void> _open(Json row, {String? after}) async {
+  void _openFromSidebar(Json row) {
+    final direction = _narrow || _more || _lastSelection == 0
+        ? null
+        : _sidebar.currentState?.directionTo(
+            s.openingTarget?.key ?? s.current?.key,
+            row,
+          );
+    unawaited(_open(row, direction: direction));
+  }
+
+  Future<void> _open(
+    Json row, {
+    String? after,
+    RwSwitchDirection? direction,
+  }) async {
     final n = ++_action;
     if (_more || _page != null || _diagnostics != null || _notice != null)
       _modify(() {
@@ -177,7 +191,7 @@ extension _Navigation on _WorkbenchState {
             current['id'] != connected['network']) {
           throw const ClientFailure('changed');
         }
-        return await _open(verified, after: after);
+        return await _open(verified, after: after, direction: direction);
       } catch (e) {
         if (mounted && n == _action) _report(e);
       }
@@ -211,7 +225,13 @@ extension _Navigation on _WorkbenchState {
       );
       if (offline) return;
     }
+    final prior = s.selection;
     final work = s.open(row);
+    // open starts its revision synchronously. Keep the same direction for
+    // the outgoing pane, any loading state and the verified conversation.
+    if (direction != null && s.selection != prior) {
+      _sessionSwitch = (selection: s.selection, direction: direction);
+    }
     final opening = _narrow && _list && s.selecting;
     if (opening) _modify(() => _list = false);
     _keyTarget.requestFocus();
